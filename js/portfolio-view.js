@@ -4,6 +4,7 @@ import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
 import { parseBrokerFile } from './portfolio-import.js';
+import { KIND_LABEL, fnoContracts, outerStatements, cleanFnoTrade, cleanFnoStatement } from './fno.js';
 import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, setOffline, marketTickers, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
 import { mergeMonths, publicFiles, applyPublicFiles, publicSummary, zipFiles, unzipFiles } from './public-data.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
@@ -1117,6 +1118,8 @@ export const portfolioBackupText = () => JSON.stringify({
   earnContracts: A.S.earnContracts,
   transfers: A.S.transfers,
   brokerFees: A.S.brokerFees,
+  fnoTrades: A.S.fnoTrades,
+  fnoStatements: A.S.fnoStatements,
   market: A.S.market,
 }, null, 1);
 
@@ -1143,7 +1146,7 @@ async function saveBackup() {
 
 // Market data stays: it is public, and slow to load again.
 async function clearBrokers() {
-  for (const store of ['brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees']) {
+  for (const store of ['brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements']) {
     await db.clear(store);
     A.S[store] = [];
   }
@@ -1195,6 +1198,8 @@ async function restoreBackup(file) {
   await merge('earnContracts', rows('earnContracts', cleanContract).filter(c => ids.has(c.accountId)), 'id', edited);
   await merge('transfers', rows('transfers', cleanTransfer).filter(x => ids.has(x.fromAccountId)), 'id', edited);
   await merge('brokerFees', rows('brokerFees', cleanFee).filter(f => ids.has(f.accountId)), 'id', edited);
+  await merge('fnoTrades', rows('fnoTrades', cleanFnoTrade).filter(t => ids.has(t.accountId)), 'id', edited);
+  await merge('fnoStatements', rows('fnoStatements', cleanFnoStatement).filter(s => ids.has(s.accountId)), 'id', edited);
   await merge('market', rows('market', cleanMarket), 'symbol', m => Math.max(m.eventsAt ?? 0, m.quotedAt ?? 0));
   A.markDirty();
   invalidate();
@@ -1410,6 +1415,21 @@ async function loadFiles(account, files) {
   const feeIds = new Set(fees.map(f => f.id));
   A.S.brokerFees = [...A.S.brokerFees.filter(f => !feeIds.has(f.id)), ...fees];
   await db.putMany('brokerFees', fees);
+  // F&O trades and P&L statements, kept apart from the share trades.
+  const knownFno = new Set(A.S.fnoTrades.filter(t => t.accountId === account.id).map(t => t.id));
+  const fno = [];
+  for (const t of parsed.flatMap(p => p.fno ?? [])) {
+    const id = tradeKey(t);
+    if (knownFno.has(id)) continue;
+    knownFno.add(id);
+    fno.push({ ...t, id, accountId: account.id, updatedAt: Date.now() });
+  }
+  A.S.fnoTrades.push(...fno);
+  await db.putMany('fnoTrades', fno);
+  const fnoSheets = parsed.filter(p => p.statement).map(p => ({ ...p.statement, id: `${account.id}:${p.statement.from}:${p.statement.to}`, accountId: account.id, updatedAt: Date.now() }));
+  const sheetIds = new Set(fnoSheets.map(s => s.id));
+  A.S.fnoStatements = [...A.S.fnoStatements.filter(s => !sheetIds.has(s.id)), ...fnoSheets];
+  await db.putMany('fnoStatements', fnoSheets);
   const statements = parsed.filter(p => p.kind === 'holdings').sort((a, b) => a.asOf.localeCompare(b.asOf));
   const latest = statements.at(-1);
   if (latest && latest.asOf >= (holdingsOf(account.id)?.asOf ?? '')) {
@@ -1421,14 +1441,14 @@ async function loadFiles(account, files) {
   account.updatedAt = Date.now();
   await A.persist('brokerAccounts', account);
   invalidate();
-  A.toast(`Loaded ${A.plural(fresh.length, 'new trade')}${latest ? ` and holdings as on ${day(latest.asOf)}` : ''}${skipped ? `, skipped ${skipped} other rows` : ''}`);
+  A.toast(`Loaded ${A.plural(fresh.length, 'new trade')}${fno.length ? `, ${A.plural(fno.length, 'F&O trade')}` : ''}${fnoSheets.length ? `, ${A.plural(fnoSheets.length, 'F&O P&L statement')}` : ''}${latest ? ` and holdings as on ${day(latest.asOf)}` : ''}${skipped ? `, skipped ${skipped} other rows` : ''}`);
   if (parsed.length) {
-    const lastTrade = fresh.reduce((d, t) => (t.date > d ? t.date : d), '');
+    const lastTrade = [...fresh, ...fno].reduce((d, t) => (t.date > d ? t.date : d), '');
     const dataTo = [lastTrade, latest?.asOf ?? ''].sort().at(-1);
-    const parts = [A.plural(fresh.length, 'new trade'), latest && `holdings as on ${day(latest.asOf)} (${A.plural(latest.holdings.length, 'row')})`, fees.length && A.plural(fees.length, 'fee'), contracts.length && A.plural(contracts.length, 'Earn contract'), skipped && `${skipped} other rows skipped`].filter(Boolean);
+    const parts = [A.plural(fresh.length, 'new trade'), latest && `holdings as on ${day(latest.asOf)} (${A.plural(latest.holdings.length, 'row')})`, fees.length && A.plural(fees.length, 'fee'), fno.length && A.plural(fno.length, 'F&O trade'), fnoSheets.length && A.plural(fnoSheets.length, 'F&O P&L statement'), contracts.length && A.plural(contracts.length, 'Earn contract'), skipped && `${skipped} other rows skipped`].filter(Boolean);
     logImport({
       category: 'broker', source: account.name, accountId: account.id, what: `${A.plural(parsed.length, 'file')} loaded`,
-      points: fresh.length + (latest?.holdings.length ?? 0) + fees.length + contracts.length, detail: parts.join(', '), dataTo,
+      points: fresh.length + fno.length + fnoSheets.length + (latest?.holdings.length ?? 0) + fees.length + contracts.length, detail: parts.join(', '), dataTo,
     });
   }
   refreshMarket();
@@ -1761,7 +1781,7 @@ function disclosureView() {
 
 const R = { broker: 'all', year: 'all' };
 const ANALYSIS = { goals: 'Milestones', metrics: 'Metrics', rating: 'Rating' };
-const REPORTS = { timeline: 'Timeline', performance: 'Performance', dividends: 'Dividends', gains: 'Capital gains', resets: 'Cost resets', earn: 'Crypto earnings', fees: 'Fees' };
+const REPORTS = { timeline: 'Timeline', performance: 'Performance', dividends: 'Dividends', gains: 'Capital gains', resets: 'Cost resets', fno: 'F&O P&L', earn: 'Crypto earnings', fees: 'Fees' };
 
 // Indian financial years run April to March, named by the year they start.
 const fyStart = date => Number(date.slice(0, 4)) - (date.slice(5, 7) < '04' ? 1 : 0);
@@ -1888,6 +1908,97 @@ function dividendReport() {
       }).join('')}</tbody>
     </table></div></section>`}
     <p class="muted small">Before tax. Worked out from Yahoo Finance dividend history and what you held on each ex-date, so it may differ slightly from what reached your bank. Yield is on the cumulative amount invested up to the end of the selected period, net of shares sold by then.</p>`;
+}
+
+/* ---------- F&O ---------- */
+
+const signedCell = v => `<td class="num ${tone(v)}">${Math.abs(v) > 0.005 ? money(v, true) : '–'}</td>`;
+
+// Futures and options, contract by contract. Profit counts on the day a position
+// closes; charges come from the P&L statements, which the tradebook leaves out.
+function fnoReport() {
+  const ids = new Set(accounts().filter(a => R.broker === 'all' || a.id === R.broker).map(a => a.id));
+  const nameOf = id => A.S.brokerAccounts.find(a => a.id === id)?.name ?? '';
+  const sheets = outerStatements(A.S.fnoStatements.filter(s => ids.has(s.accountId)));
+  const contracts = fnoContracts(A.S.fnoTrades.filter(t => ids.has(t.accountId)), sheets);
+  const years = [...new Set([...contracts.flatMap(c => [c.first, ...c.events.map(e => e.date)]), ...sheets.map(s => s.from)].map(fyStart))].sort((a, b) => b - a);
+  const filters = reportFilters(years);
+  if (!contracts.length && !sheets.length) {
+    return `${filters}<div class="empty">${icon('chart')}<p>No futures or options yet. On a broker's page, load Zerodha's Tax P&L reports, or the F&O tradebook and F&O P&L statement, from Console.</p></div>`;
+  }
+  const sum = (list, fn) => list.reduce((n, x) => n + fn(x), 0);
+  const inSel = c => sum(c.events.filter(e => inYear(e.date)), e => e.amount);
+  const shown = contracts.filter(c => c.events.some(e => inYear(e.date)) || (c.openQty && inYear(c.first)));
+  const settled = shown.filter(c => c.events.some(e => inYear(e.date)));
+  const sheetsIn = sheets.filter(s => inYear(s.from));
+  const fromTrades = settled.length > 0;
+  const gross = fromTrades ? sum(settled, inSel) : sum(sheetsIn, s => s.realized);
+  const charges = sum(sheetsIn, s => s.charges);
+  const wins = settled.filter(c => inSel(c) > 0).length;
+  const openNow = shown.filter(c => c.status === 'Open' || c.status === 'Settlement missing');
+
+  const fyRows = years.map(y => {
+    const ins = contracts.filter(c => c.events.some(e => fyStart(e.date) === y));
+    const g = sum(ins, c => sum(c.events.filter(e => fyStart(e.date) === y), e => e.amount));
+    const ss = sheets.filter(s => fyStart(s.from) === y);
+    return { y, count: ins.length, gross: ins.length ? g : null, statement: ss.length ? sum(ss, s => s.realized) : null, charges: ss.length ? sum(ss, s => s.charges) : null };
+  }).filter(r => r.count || r.statement || r.charges);
+  const traders = new Set([...contracts.map(c => c.accountId), ...sheets.map(s => s.accountId)]);
+  const byMonth = new Map();
+  for (const c of settled) for (const e of c.events.filter(x => inYear(x.date))) byMonth.set(monthKey(e.date), (byMonth.get(monthKey(e.date)) ?? 0) + e.amount);
+  const byUnderlying = new Map();
+  for (const c of settled) {
+    const row = byUnderlying.get(c.underlying) ?? { name: c.underlying, count: 0, wins: 0, FUT: 0, CE: 0, PE: 0, Other: 0, total: 0, charges: 0 };
+    const v = inSel(c);
+    row.charges += sum(c.events.filter(e => inYear(e.date)), e => e.charges ?? 0);
+    row.count++;
+    if (v > 0) row.wins++;
+    row[c.kind] += v;
+    row.total += v;
+    byUnderlying.set(c.underlying, row);
+  }
+  // A Tax P&L splits the charges by trade, so they can show by underlying.
+  const split = [...byUnderlying.values()].some(r => r.charges);
+  const heads = new Map();
+  for (const s of sheetsIn) for (const h of s.heads) heads.set(h.name, (heads.get(h.name) ?? 0) + h.amount);
+  const avg = (value, qty) => (qty ? perShare(value / qty) : '–');
+  const contractCell = c => `<td>${A.esc(c.symbol)}${traders.size > 1 ? `<small>${A.esc(nameOf(c.accountId))}</small>` : ''}</td>`;
+
+  return `${filters}
+    <div class="stats">
+      ${stat(`Gross P&L${info('fno')}`, money(gross, true), fromTrades ? A.plural(settled.length, 'contract') : 'From the P&L statements', tone(gross))}
+      ${stat('Charges', sheetsIn.length ? money(charges) : '–', sheetsIn.length ? `From ${A.plural(sheetsIn.length, 'P&L statement')}` : 'Load the P&L statement for charges')}
+      ${stat('Net P&L', money(gross - charges, true), sheetsIn.length ? 'After charges' : 'Before charges', tone(gross - charges))}
+      ${stat('Win rate', settled.length ? `${(wins / settled.length * 100).toFixed(1)}%` : '–', settled.length ? `${wins} of ${A.plural(settled.length, 'contract')} in profit` : '')}
+    </div>
+    ${R.year === 'all' && fyRows.length ? `<section class="panel"><h2>By financial year</h2><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Year</th><th class="num">Contracts</th><th class="num">Gross P&L</th><th class="num">Statement P&L</th><th class="num">Charges</th><th class="num">Net P&L</th></tr></thead>
+      <tbody>${fyRows.map(r => {
+        const g = r.gross ?? r.statement ?? 0;
+        return `<tr><td>${fyName(r.y)}</td><td class="num">${r.count || '–'}</td>${r.gross == null ? '<td class="num">–</td>' : signedCell(r.gross)}${r.statement == null ? '<td class="num">–</td>' : signedCell(r.statement)}<td class="num">${r.charges == null ? '–' : money(r.charges)}</td>${signedCell(g - (r.charges ?? 0))}</tr>`;
+      }).join('')}</tbody>
+    </table></div></section>` : ''}
+    ${byUnderlying.size ? `<section class="panel"><h2>By underlying</h2><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Underlying</th><th class="num">Contracts</th><th class="num">Futures</th><th class="num">Calls</th><th class="num">Puts</th><th class="num">Gross P&L</th>${split ? '<th class="num">Charges</th><th class="num">Net P&L</th>' : ''}<th class="num">Win rate</th></tr></thead>
+      <tbody>${[...byUnderlying.values()].sort((a, b) => b.total - a.total).map(r => `<tr><td>${A.esc(r.name)}</td><td class="num">${r.count}</td>${signedCell(r.FUT)}${signedCell(r.CE)}${signedCell(r.PE)}${signedCell(r.total)}${split ? `<td class="num">${money(r.charges)}</td>${signedCell(r.total - r.charges)}` : ''}<td class="num">${(r.wins / r.count * 100).toFixed(0)}%</td></tr>`).join('')}</tbody>
+    </table></div></section>` : ''}
+    ${byMonth.size ? `<section class="panel"><h2>By month</h2><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Month</th><th class="num">Gross P&L</th></tr></thead>
+      <tbody>${[...byMonth.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([k, v]) => `<tr><td>${monthText(k, { month: 'short', year: 'numeric' })}</td>${signedCell(v)}</tr>`).join('')}</tbody>
+    </table></div></section>` : ''}
+    ${openNow.length ? `<section class="panel"><h2>Open positions</h2><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Contract</th><th>Position</th><th class="num">Quantity</th><th class="num">Average price</th><th>Expiry</th><th>Status</th></tr></thead>
+      <tbody>${openNow.map(c => `<tr>${contractCell(c)}<td>${c.openQty > 0 ? 'Long' : 'Short'}</td><td class="num">${qtyText(Math.abs(c.openQty))}</td><td class="num">${perShare(Math.abs(c.openCost / c.openQty))}</td><td>${c.expiry ? day(c.expiry) : '–'}</td><td>${c.status === 'Open' ? 'Open' : 'Expired, settlement price missing'}</td></tr>`).join('')}</tbody>
+    </table></div></section>` : ''}
+    ${heads.size ? `<section class="panel"><h2>Charges</h2><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Charge</th><th class="num">Amount</th></tr></thead>
+      <tbody>${[...heads.entries()].filter(([, v]) => Math.abs(v) > 0.005).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).map(([name, v]) => `<tr><td>${A.esc(name)}</td><td class="num">${money(v)}</td></tr>`).join('')}</tbody>
+    </table></div></section>` : ''}
+    ${detailed() && shown.length ? `<details class="panel pf-details" open><summary>Every contract (${shown.length})</summary><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Contract</th><th>Type</th><th>Expiry</th><th class="num">Bought</th><th class="num">Sold</th><th class="num">P&L</th><th>Status</th></tr></thead>
+      <tbody>${shown.sort((a, b) => b.last.localeCompare(a.last)).map(c => `<tr>${contractCell(c)}<td>${KIND_LABEL[c.kind]}${c.strike ? ` ${c.strike}` : ''}</td><td>${c.expiry ? day(c.expiry) : '–'}</td><td class="num">${c.boughtQty ? `${qtyText(c.boughtQty)} @ ${avg(c.bought, c.boughtQty)}` : '–'}</td><td class="num">${c.soldQty ? `${qtyText(c.soldQty)} @ ${avg(c.sold, c.soldQty)}` : '–'}</td>${signedCell(inSel(c))}<td>${c.status}</td></tr>`).join('')}</tbody>
+    </table></div></details>` : ''}
+    <p class="muted small">Where a Zerodha Tax P&L covers the period, its tradewise exits are used as they are, with each trade's charges; otherwise each contract's buys and sells are matched first in, first out, long or short. The profit counts on the day a position closes. A position still open after expiry takes its result from the P&L statement covering that expiry; without one, an option is taken to have expired worthless and a future waits for its settlement price. Charges come only from the P&L statements. F&O is usually taxed as business income, so check with your tax statement before filing.</p>`;
 }
 
 // Over 12 months is long term, or over 24 for shares held abroad.
@@ -2559,7 +2670,8 @@ function perfGrowth(rows, indices, brokers) {
   return {
     labels: keys.map(k => monthText(k, { month: 'short', year: 'numeric' })),
     dates: keys,
-    series: [{ id: 'you', label: history ? 'Your value' : 'Your net money in, then value today', values: yours }, ...series],
+    // Invested is the baseline: money put in less money taken out, month by month.
+    series: [{ id: 'you', label: history ? 'Your value' : 'Your net money in, then value today', values: yours }, { id: 'invested', label: 'Net invested', values: net, flat: true }, ...series],
   };
 }
 
@@ -2573,6 +2685,7 @@ function inRange(chart) {
   const start = range === 'all' ? 0 : Math.max(chart.dates.length - 1 - Number(range), 0);
   const [you, ...others] = chart.series;
   const series = [{ ...you, values: you.values.slice(start) }, ...others.map(s => {
+    if (s.flat) return { ...s, values: s.values.slice(start) };
     const base = start ? you.values[start] / s.levels[start] : s.units[0];
     return { ...s, values: s.levels.map((level, i) => (base + s.units[i] - s.units[start]) * level).slice(start) };
   })];
@@ -2585,7 +2698,7 @@ const chartSlot = chart => {
   perfCharts.push(chart);
   return `<div class="pf-growth pf-chart" data-chart="${perfCharts.length - 1}"></div>`;
 };
-const chartLegend = (ids, you) => `<div class="g-legend">${you ? `<span><i class="g-key s-you"></i>${A.esc(you)}</span>` : ''}${ids.map(id => `<span><i class="g-key s-${id}"></i>${BENCHMARKS[id][0]}</span>`).join('')}</div>`;
+const chartLegend = series => `<div class="g-legend">${series.map(s => `<span><i class="g-key s-${s.id}"></i>${A.esc(s.label)}</span>`).join('')}</div>`;
 
 function drawLines(box, chart) {
   const { series, dates, labels } = chart;
@@ -2768,6 +2881,8 @@ function perfTable(title, groups, indices, noIndex = [], growth = null, growthNo
       <td class="num">${money(s.cost)}</td>
       <td class="num">${money(s.value)}</td>
       <td class="num ${tone(s.gain)}">${money(s.gain, true)}<small>${pct(s.gainPct)}</small></td>
+      <td class="num ${tone(s.realized)}">${s.realized ? `${money(s.realized, true)}<small>${pct(s.realizedPct)}</small>` : '–'}</td>
+      <td class="num">${s.dividends ? money(s.dividends) : '–'}</td>
       <td class="num ${tone(s.xirr)}">${pct(s.xirr)}</td>
       ${indices.map(id => (compare ? indexCell(list, id, s.xirr) : '<td class="num">–</td>')).join('')}`;
   };
@@ -2775,10 +2890,10 @@ function perfTable(title, groups, indices, noIndex = [], growth = null, growthNo
     ${growth ? `<h3 class="g-title">Same money in each index</h3>
       <p class="muted small chart-note">${growthNote}</p>
       <div class="seg pf-assets" role="group" aria-label="Period">${Object.entries(PERF_RANGES).map(([k, label]) => `<button data-range="${k}" aria-pressed="${k === perfRange()}">${label}</button>`).join('')}</div>
-      ${chartLegend(growth.series.slice(1).map(s => s.id), growth.series[0].label)}
+      ${chartLegend(growth.series)}
       ${chartSlot(growth)}` : ''}
     <div class="holdings-wrap"><table class="holdings pf-summary">
-    <thead><tr><th>${PERF_GROUPS[perfGroup()]}</th>${['Holdings', 'Invested', 'Market value', 'Total gain', 'XIRR', ...indices.map(id => BENCHMARKS[id][0])].map(h => `<th class="num">${h}</th>`).join('')}</tr></thead>
+    <thead><tr><th>${PERF_GROUPS[perfGroup()]}</th>${['Holdings', 'Invested', 'Market value', 'Unrealized gain', 'Realized gain', 'Dividends', 'XIRR', ...indices.map(id => BENCHMARKS[id][0])].map(h => `<th class="num">${h}</th>`).join('')}</tr></thead>
     <tbody>${groups.map(([name, list]) => `<tr><th scope="row">${A.esc(name)}</th>${line(list, !noIndex.includes(name))}</tr>`).join('')}</tbody>
     ${groups.length > 1 ? `<tfoot><tr><th scope="row">Total</th>${line(all, !noIndex.length)}</tr></tfoot>` : ''}
   </table></div></section>`;
@@ -2821,7 +2936,7 @@ function performanceReport() {
   const shareLike = l => l.group === 'Stocks' || l.group === 'ETFs';
   const indian = rows.filter(l => l.type === 'Indian stocks');
   const american = rows.filter(l => l.type.startsWith('US') && (key === 'type' || shareLike(l)));
-  const growthNote = name => `${name}: each index starts from your value on the period's first month, then takes the same money in and out as you did. Prices are monthly, so 1M runs from the last month-end.${showMarketHistory() ? '' : ' Turn on Past market value in the Timeline report to plot your value month by month.'}`;
+  const growthNote = name => `${name}: each index starts from your value on the period's first month, then takes the same money in and out as you did. The dashed Net invested line is the money you put in less what you took out, so anything above it is gain. It differs from Invested in the table, which is what today's holdings cost. Prices are monthly, so 1M runs from the last month-end.${showMarketHistory() ? '' : ' Turn on Past market value in the Timeline report to plot your value month by month.'}`;
   const india = perfGrowth(indian, INDIA_INDICES, brokers);
   const us = perfGrowth(american, US_INDICES, brokers);
   const tables = key === 'type'
@@ -2832,8 +2947,10 @@ function performanceReport() {
     <div class="stats">
       ${stat(`Value covered${info('performance')}`, money(s.value), 'Commodities and crypto left out')}
       ${stat('Invested', money(s.cost), s.unpriced ? `${s.unpriced} unpriced left out` : '')}
-      ${stat('Total gain', money(s.gain, true), pct(s.gainPct), tone(s.gain))}
-      ${stat(`XIRR${info('xirr')}`, pct(s.xirr), 'Annual return, all time', tone(s.xirr))}
+      ${stat(`Unrealized gain${info('gain')}`, money(s.gain, true), pct(s.gainPct), tone(s.gain))}
+      ${stat('Realized gain', money(s.realized, true), s.realizedPct == null ? 'On shares sold' : `${pct(s.realizedPct)} on shares sold`, tone(s.realized))}
+      ${stat('Dividends', money(s.dividends), 'All time, sold shares included')}
+      ${stat(`XIRR${info('xirr')}`, pct(s.xirr), 'Annual return, all time, sold included', tone(s.xirr))}
     </div>
     <div class="status" id="pf-status">${statusLine()}</div>
     ${tables.join('')}
@@ -3242,7 +3359,7 @@ function reportsView(r) {
   const tabs = analysis ? ANALYSIS : REPORTS;
   const tab = tabs[r.tab] ? r.tab : analysis ? 'goals' : 'dividends';
   const goals = tab === 'goals' ? goalsPage() : null;
-  const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'resets' ? resetsReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : dividendReport();
+  const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : dividendReport();
   A.view.innerHTML = `
     ${hero(analysis ? 'Analysis' : 'Reports', tabs[tab], HOME)}
     <div class="seg tabs" role="group" aria-label="${analysis ? 'Analysis' : 'Report'}">
@@ -3949,6 +4066,10 @@ async function accountMenu(id) {
     A.S.earnContracts = A.S.earnContracts.filter(c => c.accountId !== id);
     for (const f of A.S.brokerFees.filter(x => x.accountId === id)) await db.del('brokerFees', f.id);
     A.S.brokerFees = A.S.brokerFees.filter(f => f.accountId !== id);
+    for (const store of ['fnoTrades', 'fnoStatements']) {
+      for (const x of A.S[store].filter(y => y.accountId === id)) await db.del(store, x.id);
+      A.S[store] = A.S[store].filter(y => y.accountId !== id);
+    }
     for (const x of A.S.transfers.filter(y => y.fromAccountId === id || y.toAccountId === id)) await db.del('transfers', x.id);
     A.S.transfers = A.S.transfers.filter(x => x.fromAccountId !== id && x.toAccountId !== id);
     for (const n of A.S.portfolioNotes.filter(x => x.accountId === id)) await db.del('portfolioNotes', n.id);

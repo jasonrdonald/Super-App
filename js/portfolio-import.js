@@ -2,6 +2,7 @@
 // heading, so this reads Zerodha's .xlsx tradebooks and its .csv ones alike.
 
 import { readWorkbook, readLegacyWorkbook, parseCsv } from './xlsx.js';
+import { fnoStatementSheet, parseFnoStatement } from './fno.js';
 
 const key = s => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -24,23 +25,33 @@ function isoDate(v) {
   return String(v).slice(0, 10);
 }
 
+// F&O rows go to their own list. Currency and commodity rows are skipped.
 function tradesFrom(items) {
-  const trades = [];
+  const trades = [], fno = [];
   let skipped = 0;
   for (const x of items) {
     const segment = String(x.segment ?? '').toUpperCase();
-    if (segment && segment !== 'EQ' && segment !== 'MF') { skipped++; continue; }
+    const derivative = segment === 'FO' || segment === 'NFO' || segment === 'BFO';
+    if (segment && segment !== 'EQ' && segment !== 'MF' && !derivative) { skipped++; continue; }
     const side = String(x['trade type']).toLowerCase();
     const qty = Number(x.quantity), price = Number(x.price);
     if ((side !== 'buy' && side !== 'sell') || !(qty > 0) || !Number.isFinite(price)) { skipped++; continue; }
     const date = isoDate(x['trade date']);
+    if (derivative) {
+      const expiry = x['expiry date'] ? isoDate(x['expiry date']) : '';
+      fno.push({
+        symbol: String(x.symbol).trim(), date, side, qty, price, exchange: String(x.exchange ?? ''),
+        tradeId: String(x['trade id'] ?? ''), time: String(x['order execution time'] ?? ''), expiry: /^\d{4}-\d{2}-\d{2}$/.test(expiry) ? expiry : '',
+      });
+      continue;
+    }
     trades.push({
       symbol: String(x.symbol).trim(), isin: String(x.isin ?? '').trim(), date, side, qty, price,
       kind: segment === 'MF' ? 'mf' : 'stock', exchange: String(x.exchange ?? ''), series: String(x.series ?? ''),
       tradeId: String(x['trade id'] ?? ''), time: String(x['order execution time'] ?? ''),
     });
   }
-  return { trades, skipped };
+  return { trades, skipped, fno };
 }
 
 function holdingsFrom(items, kind) {
@@ -301,7 +312,8 @@ function aionionHoldings(rows) {
   }));
 }
 
-// Resolves to { kind: 'tradebook', trades, skipped, clientId } or
+// Resolves to { kind: 'tradebook', trades, fno, skipped, clientId },
+// { kind: 'fnoStatement', statement, clientId } or
 // { kind: 'holdings', holdings, asOf, clientId }. `named` means the symbols are
 // company names that still need turning into tickers.
 export async function parseBrokerFile(file) {
@@ -341,6 +353,8 @@ export async function parseBrokerFile(file) {
   if (first.some(r => key(r[0] ?? '') === 'scrip name')) {
     return { kind: 'tradebook', named: true, clientId: String(metaValue(first, 'trading id')), ...hdfcTrades(first) };
   }
+  const pnl = fnoStatementSheet(sheets);
+  if (pnl) return { kind: 'fnoStatement', ...parseFnoStatement(sheets) };
   const clientId = String(metaValue(first, 'client id'));
   const title = String(textOf(first, /holdings statement|tradebook/i));
   if (/holdings statement/i.test(title)) {

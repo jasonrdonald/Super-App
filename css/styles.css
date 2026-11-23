@@ -624,6 +624,8 @@ th.num .pf-th { justify-content: flex-end; }
 .g-key[class*="s-"] { background: var(--series); }
 .g-tip .g-key { display: inline-block; vertical-align: 2px; }
 .s-you { --series: var(--text); }
+.s-invested { --series: var(--muted); }
+.g-series.s-invested { stroke-width: 1.75; stroke-dasharray: 6 4; }
 .s-nifty50 { --series: #2a78d6; }
 .s-next50 { --series: #eb6834; }
 .s-mid150 { --series: #1baf7a; }

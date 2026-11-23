@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.48.1**.
+Version described: **1.49.0**.
 
 ---
 
@@ -41,7 +41,7 @@ flowchart LR
     UI["index.html + js/app.js<br/>(router, shell, notes)"]
     Views["Section views<br/>payments · portfolio · retirals · loans · networth"]
     Domain["Domain logic<br/>(pure functions, no DOM)"]
-    IDB[("IndexedDB<br/>superapp-notes v11")]
+    IDB[("IndexedDB<br/>superapp-notes v12")]
     LS[("localStorage<br/>preferences, timestamps")]
   end
   Files["User files<br/>broker xlsx/csv, EPF PDF,<br/>NPS CSV, PPF xlsx, LIC PDF,<br/>loan PDF/xlsx, backups"]
@@ -100,6 +100,7 @@ js/
   xlsx.js                Reads .xlsx (zip of XML), legacy .xls (BIFF) and CSV
   xlsx-write.js          Writes styled .xlsx workbooks (stored zip)
   portfolio-import.js    Broker files → trades/holdings (columns found by heading)
+  fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L
   tickers.js             Company name → ticker matching
   market.js              All public market-data fetches
   public-data.js         Market data as per-month files; zip/unzip for public-data backups
@@ -142,7 +143,7 @@ Rules that hold today and should be kept:
 
 `app.js` holds one state object, `S`. At start-up every IndexedDB store is read into `S[store]` as an array. After that, views read from `S` directly and write through `persist(store, obj)`, which updates IndexedDB and marks the data as changed for auto-backup. View preferences, such as the current route, search query and open drawer groups, also live on `S`.
 
-### 4.2 IndexedDB: `superapp-notes`, version 11
+### 4.2 IndexedDB: `superapp-notes`, version 12
 
 | Store | Key | Holds | In backup |
 |---|---|---|---|
@@ -157,6 +158,7 @@ Rules that hold today and should be kept:
 | `portfolioActions` | id | Manual adjustments / corporate actions | ✔ |
 | `portfolioNotes` | id | Notes on holdings | ✔ |
 | `earnContracts`, `transfers`, `brokerFees` | id | Crypto earn, inter-broker transfers, fees | ✔ |
+| `fnoTrades`, `fnoStatements` | id | F&O tradebook rows and F&O P&L statements, kept apart from share trades | ✔ |
 | `retiralAccounts` | id | EPF / NPS / PPF accounts and LIC policies | ✔ |
 | `retiralEntries` | id | Passbook / statement lines | ✔ |
 | `retiralStatements` | id | One record per imported statement (for checks) | ✔ |
@@ -278,6 +280,7 @@ flowchart LR
 | Source | Reader → parser | Lands in |
 |---|---|---|
 | Broker tradebooks / holdings (Zerodha, HDFC, Vested, Aionion, Zebpay…) | `xlsx.js` → `portfolio-import.js` (+ `tickers.js` for name-only files) | `trades`, `brokerHoldings` |
+| Zerodha Tax P&L (F&O sheet, Tradewise Exits), F&O tradebook and F&O P&L statement | `portfolio-import.js` → `fno.js` | `fnoTrades`, `fnoStatements` |
 | EPF passbook PDF | `pdf-text.js` → `epf.parsePassbook` | `retiralAccounts/Entries/Statements` |
 | NPS transaction CSV | `xlsx.parseCsv` → `nps.parseStatement` | same |
 | PPF statement `.xlsx`/`.xls` | `xlsx.js` → `ppf.parsePpfStatement` | same |

@@ -7,6 +7,7 @@ import { SECTIONS, NOTE_SECTIONS, DEFAULT_SECTION, sectionById, isNoteSection } 
 import { cleanPayment, cleanRecord, cleanCategory, cleanType } from './payments.js';
 import { PAY_PAGES, initPayments, paymentsView, paymentAction, payRouteValid, attentionNow } from './payments-view.js';
 import { cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote as cleanPortfolioNote } from './portfolio.js';
+import { cleanFnoTrade, cleanFnoStatement } from './fno.js';
 import { initNetworth, networthView, networthAction, networthNav, networthTileText } from './networth-view.js';
 import { initImportLog, cleanImportLog, logImport } from './import-log.js';
 import { initLoans, loansView, loansAction, loansRouteValid, loansNav, loansTileText } from './loans-view.js';
@@ -46,6 +47,8 @@ const S = {
   earnContracts: [],
   transfers: [],
   brokerFees: [],
+  fnoTrades: [],
+  fnoStatements: [],
   retiralAccounts: [],
   retiralEntries: [],
   retiralStatements: [],
@@ -244,6 +247,8 @@ const snapshot = () => ({
   earnContracts: S.earnContracts,
   transfers: S.transfers,
   brokerFees: S.brokerFees,
+  fnoTrades: S.fnoTrades,
+  fnoStatements: S.fnoStatements,
   retiralAccounts: S.retiralAccounts,
   retiralEntries: S.retiralEntries,
   retiralStatements: S.retiralStatements,
@@ -356,7 +361,7 @@ async function importData(data) {
   await db.putMany('notebooks', nbChanged);
   await db.putMany('notes', noteChanged);
   for (const [store, clean] of [['paymentCategories', cleanCategory], ['paymentTypes', cleanType], ['payments', cleanPayment], ['paymentRecords', cleanRecord],
-    ['brokerAccounts', cleanAccount], ['trades', cleanTrade], ['brokerHoldings', cleanHoldingsFile], ['portfolioActions', cleanAdjustment], ['portfolioNotes', cleanPortfolioNote], ['earnContracts', cleanContract], ['transfers', cleanTransfer], ['brokerFees', cleanFee],
+    ['brokerAccounts', cleanAccount], ['trades', cleanTrade], ['brokerHoldings', cleanHoldingsFile], ['portfolioActions', cleanAdjustment], ['portfolioNotes', cleanPortfolioNote], ['earnContracts', cleanContract], ['transfers', cleanTransfer], ['brokerFees', cleanFee], ['fnoTrades', cleanFnoTrade], ['fnoStatements', cleanFnoStatement],
     ['retiralAccounts', cleanRetiralAccount], ['retiralEntries', cleanRetiralEntry], ['retiralStatements', cleanRetiralStatement], ['loans', cleanLoan], ['importLog', cleanImportLog]]) {
     const items = (Array.isArray(data[store]) ? data[store] : []).map(clean).filter(Boolean);
     await db.putMany(store, items.map(x => merge(S[store], x, true)).filter(Boolean));
@@ -1364,7 +1369,7 @@ async function init() {
   initNetworth(helpers);
   initImportLog(helpers);
   try {
-    const stores = ['notebooks', 'notes', 'payments', 'paymentRecords', 'paymentCategories', 'paymentTypes', 'brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'retiralAccounts', 'retiralEntries', 'retiralStatements', 'loans', 'importLog', 'market', 'priceMonths'];
+    const stores = ['notebooks', 'notes', 'payments', 'paymentRecords', 'paymentCategories', 'paymentTypes', 'brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements', 'retiralAccounts', 'retiralEntries', 'retiralStatements', 'loans', 'importLog', 'market', 'priceMonths'];
     (await Promise.all(stores.map(db.all))).forEach((rows, i) => { S[stores[i]] = rows; });
   } catch (e) {
     view.innerHTML = `<div class="empty">${icon('file')}<p>Could not open local storage: ${esc(e.message)}</p></div>`;
