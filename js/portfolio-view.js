@@ -2309,24 +2309,39 @@ const MILESTONES = { [CONFIG.currency]: [1e5, 5e5, 1e6, 2.5e6, 5e6, 1e7, 2.5e7, 
 const compact = v => (isPrivate() ? MASK : new Intl.NumberFormat(CONFIG.locale, { style: 'currency', currency: shown, notation: 'compact', maximumFractionDigits: 1 }).format(v));
 let growth = null;
 
+// Whether the Timeline leaves out shares bought and sold within the short-term period.
+const skipShortTerm = () => A.ls.get('pfTimelineSkipShort', false);
+
 // The money moved each year, and the running cost of what was held, from every position.
-function timelineLedger(brokers) {
+// With `skipShort`, shares bought and sold within a year (two for US shares), intraday
+// included, don't count as money added or taken out, so quick trades don't swell the
+// figures. Their gain still counts.
+function timelineLedger(brokers, skipShort = false) {
   const ledger = [];
   const years = new Map();
   const year = date => {
     const y = fyStart(date);
-    if (!years.has(y)) years.set(y, { y, added: 0, sold: 0, gain: 0, dividends: 0, end: 0 });
+    if (!years.has(y)) years.set(y, { y, added: 0, sold: 0, gain: 0, dividends: 0, end: 0, shortBought: 0 });
     return years.get(y);
   };
   const buys = [], sales = [], paid = [], actions = [], firsts = new Map();
-  for (const { c, rate } of brokers) {
+  let shortTrades = 0, shortBought = 0;
+  for (const { account, c, rate } of brokers) {
+    const us = isUsd(account);
     for (const p of c.positions.values()) {
-      const bought = [...p.lots.map(l => [l.date, l.qty * l.price * rate]), ...p.realized.map(s => [s.buyDate, s.qty * s.cost * rate])];
+      const quick = s => skipShort && gainType(s, us) !== 'Long term';
+      const bought = [...p.lots.map(l => [l.date, l.qty * l.price * rate]), ...p.realized.filter(s => !quick(s)).map(s => [s.buyDate, s.qty * s.cost * rate])];
       bought.forEach(([date, cost]) => { ledger.push({ date, change: cost }); year(date).added += cost; });
       for (const s of p.realized) {
+        year(s.sellDate).gain += s.qty * (s.price - s.cost) * rate;
+        if (quick(s)) {
+          shortTrades++;
+          shortBought += s.qty * s.cost * rate;
+          year(s.sellDate).shortBought += s.qty * s.cost * rate;
+          continue;
+        }
         ledger.push({ date: s.sellDate, change: -s.qty * s.cost * rate });
         year(s.sellDate).sold += s.qty * s.price * rate;
-        year(s.sellDate).gain += s.qty * (s.price - s.cost) * rate;
       }
       for (const d of p.dividendEvents) {
         year(d.date).dividends += d.amount * rate;
@@ -2343,7 +2358,7 @@ function timelineLedger(brokers) {
     }
   }
   ledger.sort((a, b) => a.date.localeCompare(b.date));
-  return { ledger, years, year, buys, sales, paid, actions, firsts };
+  return { ledger, years, year, buys, sales, paid, actions, firsts, shortTrades, shortBought };
 }
 
 // Estimated value at each month's open and close. Yahoo's prices are in today's
@@ -2461,11 +2476,13 @@ function timelineCard(h) {
 
 function timelineReport() {
   const brokers = reportBrokers();
-  const data = timelineLedger(brokers);
+  const skip = skipShortTerm();
+  const data = timelineLedger(brokers, skip);
   const marks = timelineHighlights(brokers, data);
   const list = [...data.years.keys()].sort((a, b) => b - a);
   const history = showMarketHistory();
-  const filters = reportFilters(list, `<label class="switch pf-detail"><input type="checkbox" id="r-market"${history ? ' checked' : ''}><span>Past market value</span></label>`);
+  const filters = reportFilters(list, `<label class="switch pf-detail"><input type="checkbox" id="r-market"${history ? ' checked' : ''}><span>Past market value</span></label>
+    <label class="switch pf-detail"><input type="checkbox" id="r-skip-short"${skip ? ' checked' : ''}><span>Leave out short-term trades</span></label>`);
   growth = null;
   if (!data.ledger.length) return `${filters}<div class="empty">${icon('chart')}<p>No trades for this selection.</p></div>`;
 
@@ -2515,6 +2532,7 @@ function timelineReport() {
   const chartNote = priced
     ? `Market value is an estimate from monthly closes, with ${priced.priced} of ${A.plural(priced.total, 'holding')} priced${job.running ? ' so far' : ''}. The rest are estimated between their cost and today's price.`
     : 'The cost of what you held each month. Only the last point is a market value, unless Past market value is on.';
+  const skipNote = skip ? `<p class="muted small chart-note">Left out ${A.plural(data.shortTrades, 'short-term sale')}: ${money(data.shortBought)} of shares bought and sold within a year, or two for US shares, intraday included. They don't count as added or sold, but their gain stays in Realized gain.</p>` : '';
   return `${filters}
     <div class="stats five">
       ${stat(`Value today${info('timeline')}`, money(s.value), s.unpriced ? `${s.unpriced} unpriced left out` : `${pct(s.gainPct)} on cost`)}
@@ -2525,6 +2543,7 @@ function timelineReport() {
     <section class="panel">
       <h2>${priced ? 'Portfolio growth' : 'Money invested over time'}${info('timeline')}</h2>
       <p class="muted small chart-note">${chartNote}</p>
+      ${skipNote}
       ${priced ? `<div class="status" id="pf-status">${statusLine()}</div>
       <div class="g-legend"><span><i class="g-key market"></i>Market value</span><span><i class="g-key invested"></i>Invested</span></div>` : ''}
       <div class="pf-growth" id="pf-growth" role="img" aria-label="Line chart of money invested each month, ending at today's market value. The table below has the figures."></div>
@@ -2532,14 +2551,14 @@ function timelineReport() {
     <details class="panel pf-details"${detailed() ? ' open' : ''}>
       <summary>Year by year</summary>
       <div class="holdings-wrap"><table class="holdings lots">
-        <thead><tr><th>Year</th><th class="num">Added</th><th class="num">Sold for</th><th class="num">Realized gain</th><th class="num">Dividends</th><th class="num">Invested at year end</th>${priced ? '<th class="num">Market value at year end</th>' : ''}</tr></thead>
-        <tbody>${list.map(y => { const r = data.years.get(y); return `<tr><th scope="row">${fyName(y)}</th><td class="num">${money(r.added)}</td><td class="num">${money(r.sold)}</td><td class="num ${tone(r.gain)}">${money(r.gain, true)}</td><td class="num">${money(r.dividends)}</td><td class="num">${money(r.end)}</td>${priced ? `<td class="num">${money(r.value)}</td>` : ''}</tr>`; }).join('')}</tbody>
+        <thead><tr><th>Year</th><th class="num">Added</th><th class="num">Sold for</th><th class="num">Net added</th><th class="num">Realized gain</th><th class="num">Dividends</th><th class="num">Invested at year end</th>${priced ? '<th class="num">Market value at year end</th>' : ''}</tr></thead>
+        <tbody>${list.map(y => { const r = data.years.get(y); return `<tr><th scope="row">${fyName(y)}</th><td class="num">${money(r.added)}</td><td class="num">${money(r.sold)}</td><td class="num ${tone(r.added - r.sold)}">${money(r.added - r.sold, true)}</td><td class="num ${tone(r.gain)}">${money(r.gain, true)}</td><td class="num">${money(r.dividends)}</td><td class="num">${money(r.end)}</td>${priced ? `<td class="num">${money(r.value)}</td>` : ''}</tr>`; }).join('')}</tbody>
       </table></div>
     </details>
     <section class="pf-timeline" aria-label="Investment highlights">
       ${groups.map(([y, items]) => {
         const r = data.years.get(Number(y));
-        return `<div class="tl-year"><h2>${fyName(Number(y))}</h2>${r ? `<p>Added ${money(r.added)} · Dividends ${money(r.dividends)} · Invested at year end ${money(r.end)}${priced ? ` · Market value ${money(r.value)}` : ''}</p>` : ''}</div>
+        return `<div class="tl-year"><h2>${fyName(Number(y))}</h2>${r ? `<p>Added ${money(r.added)} · Net added ${money(r.added - r.sold, true)} · Dividends ${money(r.dividends)} · Invested at year end ${money(r.end)}${priced ? ` · Market value ${money(r.value)}` : ''}</p>` : ''}</div>
           <ol class="tl-list">${items.map(timelineCard).join('')}</ol>`;
       }).join('')}
     </section>`;
@@ -3412,6 +3431,7 @@ function reportsView(r) {
   A.$('#r-perf')?.addEventListener('change', e => { A.ls.set('pfPerfGroup', e.target.value); reportsView(r); });
   A.$('#r-payers')?.addEventListener('change', e => { A.ls.set('pfPayersOnly', e.target.checked); reportsView(r); });
   A.$('#r-skip-resets')?.addEventListener('change', e => { A.ls.set('pfPerfSkipResets', e.target.checked); reportsView(r); });
+  A.$('#r-skip-short')?.addEventListener('change', e => { A.ls.set('pfTimelineSkipShort', e.target.checked); reportsView(r); });
   A.$('#r-market')?.addEventListener('change', e => { A.ls.set('pfTimelineMarket', e.target.checked); reportsView(r); refreshMonthly(); });
 }
 
