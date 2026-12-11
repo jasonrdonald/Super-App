@@ -626,6 +626,14 @@ th.num .pf-th { justify-content: flex-end; }
 .s-you { --series: var(--text); }
 .s-invested { --series: var(--muted); }
 .g-series.s-invested { stroke-width: 1.75; stroke-dasharray: 6 4; }
+
+/* F&O trades by date */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.fno-legs span { display: block; white-space: nowrap; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.holdings td small.fno-badge { display: block; width: fit-content; margin-top: 2px; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.holdings td small.fno-badge.unknown { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.holdings td small.fno-badge.reviewed { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
+.fno-trades td { vertical-align: top; }
 .s-nifty50 { --series: #2a78d6; }
 .s-next50 { --series: #eb6834; }
 .s-mid150 { --series: #1baf7a; }
@@ -1026,6 +1034,21 @@ th.num .pf-th { justify-content: flex-end; }
 .nw-nps { background: #1baf7a; }
 .nw-lic { background: #6250d6; }
 .nw-ppf { background: #c4377f; }
+.nw-cash { background: #0f8a7e; }
+/* Yahoo buckets */
+.yb-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: .76rem; font-weight: 600; white-space: nowrap; text-decoration: none; background: var(--accent-soft); color: var(--accent); }
+.yb-badge.yb-up { background: color-mix(in srgb, #1f9d55 16%, transparent); color: #1f9d55; }
+.yb-badge.yb-warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.yb-badge.yb-muted { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
+.yb-sym { font-weight: 600; }
+.yb-name { display: block; font-weight: 400; max-width: 26ch; white-space: normal; }
+.yb-issues { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.yb-issues > li { border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); padding-bottom: 8px; }
+.yb-lots { margin: 6px 0 0; padding-left: 18px; font-size: .86rem; }
+.yb-lots li { margin: 2px 0; }
+.yb-recon td:last-child { min-width: 320px; white-space: normal; }
+.yb-table td:last-child, .yb-table th:last-child { white-space: nowrap; }
+.nw-sheet .nw-liquid th, .nw-sheet .nw-liquid td { font-style: italic; color: var(--muted); }
 .nw-owed { background: color-mix(in srgb, var(--text) 38%, var(--surface)); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .nw-portfolio { background: #3987e5; }
@@ -1033,12 +1056,21 @@ th.num .pf-th { justify-content: flex-end; }
   :root:not([data-theme="light"]) .nw-nps { background: #199e70; }
   :root:not([data-theme="light"]) .nw-lic { background: #9085e9; }
   :root:not([data-theme="light"]) .nw-ppf { background: #e05a9c; }
+  :root:not([data-theme="light"]) .nw-cash { background: #1fa595; }
 }
 :root[data-theme="dark"] .nw-portfolio { background: #3987e5; }
 :root[data-theme="dark"] .nw-epf { background: #d95926; }
 :root[data-theme="dark"] .nw-nps { background: #199e70; }
 :root[data-theme="dark"] .nw-lic { background: #9085e9; }
 :root[data-theme="dark"] .nw-ppf { background: #e05a9c; }
+:root[data-theme="dark"] .nw-cash { background: #1fa595; }
+
+/* Bank accounts: balance line with interest credits */
+.bank-chart { display: block; width: 100%; height: 170px; overflow: visible; }
+.bank-path { fill: none; stroke: #0f8a7e; stroke-width: 2; }
+.bank-dot { fill: #eb6834; stroke: var(--surface); stroke-width: 1.5; }
+.loan-legend .sw.bank-line { height: 3px; background: #0f8a7e; }
+.loan-legend .sw.bank-dot-key { border-radius: 50%; background: #eb6834; }
 
 /* Change over a period, on Portfolio's summaries */
 .pf-period-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -4px 0 12px; }

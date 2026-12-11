@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.49.1**.
+Version described: **1.52.0**.
 
 ---
 
@@ -15,6 +15,7 @@ SuperApp is a personal **offline-first Progressive Web App**. It brings together
 - **Investment tracking** across brokers (Portfolio).
 - **Retirement savings**: EPF, NPS, PPF and LIC (Retirals).
 - **Loan schedules** (Loans).
+- **Savings accounts**: balances, interest income and the rate it works out to (Bank accounts).
 - **A combined Net worth view.**
 
 It is designed for one person on their own devices, with a phone as the main target.
@@ -39,9 +40,9 @@ flowchart LR
   subgraph Browser["Browser / installed PWA"]
     SW["Service worker<br/>sw.js<br/>(stale-while-revalidate cache)"]
     UI["index.html + js/app.js<br/>(router, shell, notes)"]
-    Views["Section views<br/>payments · portfolio · retirals · loans · networth"]
+    Views["Section views<br/>payments · portfolio · retirals · loans · banks · networth"]
     Domain["Domain logic<br/>(pure functions, no DOM)"]
-    IDB[("IndexedDB<br/>superapp-notes v12")]
+    IDB[("IndexedDB<br/>superapp-notes v15")]
     LS[("localStorage<br/>preferences, timestamps")]
   end
   Files["User files<br/>broker xlsx/csv, EPF PDF,<br/>NPS CSV, PPF xlsx, LIC PDF,<br/>loan PDF/xlsx, backups"]
@@ -85,6 +86,8 @@ js/
   portfolio-view.js      Portfolio: dashboard, brokers, holdings grids, reports, analysis, imports timeline…
   retirals-view.js       Retirals dashboard + EPF / NPS / PPF / LIC pages
   loans-view.js          Loans list, loan page, charts, revisions
+  banks-view.js          Bank accounts: balances, interest income report, account pages
+  buckets-view.js        Portfolio's Yahoo buckets: each Yahoo portfolio, and its reconciliation
   networth-view.js       Balance sheet tree, mix, milestones
 
   ── Domain logic (no DOM) ──
@@ -93,14 +96,14 @@ js/
   corporate-actions.js   Mergers/demergers/bonuses Yahoo lacks
   ratings.js             Holdings groupings (asset, index, sector, cap…) and stock ratings
   milestones.js          Time-to-target projections (shared by Portfolio and Net worth)
-  epf.js / nps.js / ppf.js / lic.js / loan.js   Statement parsers + summaries + clean*()
+  epf.js / nps.js / ppf.js / lic.js / loan.js / bank.js / yahoo.js   Statement parsers + summaries + clean*()
 
   ── I/O helpers ──
   pdf-text.js            Library-free PDF text extraction (inflate + ToUnicode)
   xlsx.js                Reads .xlsx (zip of XML), legacy .xls (BIFF) and CSV
   xlsx-write.js          Writes styled .xlsx workbooks (stored zip)
   portfolio-import.js    Broker files → trades/holdings (columns found by heading)
-  fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L
+  fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L, legs and strategy detection
   tickers.js             Company name → ticker matching
   market.js              All public market-data fetches
   public-data.js         Market data as per-month files; zip/unzip for public-data backups
@@ -143,7 +146,7 @@ Rules that hold today and should be kept:
 
 `app.js` holds one state object, `S`. At start-up every IndexedDB store is read into `S[store]` as an array. After that, views read from `S` directly and write through `persist(store, obj)`, which updates IndexedDB and marks the data as changed for auto-backup. View preferences, such as the current route, search query and open drawer groups, also live on `S`.
 
-### 4.2 IndexedDB: `superapp-notes`, version 12
+### 4.2 IndexedDB: `superapp-notes`, version 15
 
 | Store | Key | Holds | In backup |
 |---|---|---|---|
@@ -159,10 +162,14 @@ Rules that hold today and should be kept:
 | `portfolioNotes` | id | Notes on holdings | ✔ |
 | `earnContracts`, `transfers`, `brokerFees` | id | Crypto earn, inter-broker transfers, fees | ✔ |
 | `fnoTrades`, `fnoStatements` | id | F&O tradebook rows and F&O P&L statements, kept apart from share trades | ✔ |
+| `fnoStrategies` | id | Reviewed F&O strategies: which legs (by a key stable across reloads), name, sides set by hand, note | ✔ |
 | `retiralAccounts` | id | EPF / NPS / PPF accounts and LIC policies | ✔ |
 | `retiralEntries` | id | Passbook / statement lines | ✔ |
 | `retiralStatements` | id | One record per imported statement (for checks) | ✔ |
 | `loans` | id | Loan schedule, `baseline`, `rates`, `revisions` | ✔ |
+| `bankAccounts` | id | Savings accounts: bank, last 4 digits, type, name | ✔ |
+| `yahooBuckets` | id | One Yahoo Finance portfolio CSV (`folder/name`): its lots, watch rows and comments | ✔ |
+| `bankStatements` | id | One per statement (`accountId:from:to`): opening, closing, totals, end-of-day balances and interest credits, never narrations | ✔ |
 | `importLog` | id | Data import timeline (capped at 2,000) | ✔ |
 | `market` | symbol | Latest quotes and metadata. Key prefixes: `IX:` indices, `IX:live:` the markets strip, `IX:members` index lists, `US:`, `CR:`, `FX:` | ✘ (public) |
 | `priceMonths` | symbol | Month-end price history | ✘ (public) |
@@ -210,10 +217,11 @@ The app uses hash routing (`#/…`). `parseRoute()` in `app.js` turns the hash i
 | `#/nb/<id>`, `#/nb/<id>/archive`, `#/nb/<id>/m/YYYY-MM` | Notebook list, archive, month |
 | `#/note/<id>` | Note editor / preview |
 | `#/s/payments/<page>/<id?>` | Payments |
-| `#/s/portfolio[/add\|reports\|analysis\|transfers\|consolidated\|data\|imports\|disclosure]` | Portfolio pages |
+| `#/s/portfolio[/add\|reports\|analysis\|transfers\|consolidated\|buckets[/<id>\|~recon]\|data\|imports\|disclosure]` | Portfolio pages |
 | `#/s/portfolio/a/<acct>[/<page>]`, `…/a/<acct>/h/<symbol>` | Broker page, trades, reconcile, stock |
 | `#/s/retirals[/t/<type>\|/a/<id>[/edit]\|/lic]` | Retirals dashboard, kind page, account, LIC form |
 | `#/s/loans[/l/<id>]` | Loans |
+| `#/s/banks`, `/interest`, `/a/<id>` | Bank accounts, interest income report, account |
 | `#/s/networth[/milestones]` | Net worth |
 | `#/trash`, `#/settings` | Trash, settings |
 
@@ -285,6 +293,8 @@ flowchart LR
 | NPS transaction CSV | `xlsx.parseCsv` → `nps.parseStatement` | same |
 | PPF statement `.xlsx`/`.xls` | `xlsx.js` → `ppf.parsePpfStatement` | same |
 | LIC premium receipts PDF | `pdf-text.js` → `lic.parseReceipts` | same |
+| Yahoo Finance portfolio CSVs (a folder of them) | `xlsx.parseCsv` → `yahoo.parseYahooCsv`, checked by `yahoo.reconcileBuckets` against `bucketSources()` | `yahooBuckets` |
+| Bank statement (HDFC `.xls`, or a PDF such as IDFC FIRST) | `xlsx.js` or `pdf-text.js` → `bank.parseBankStatement` | `bankAccounts`, `bankStatements` |
 | Loan amortization PDF | `pdf-text.js` → `loan.parseSchedule` | `loans` |
 | Loan repayment schedule `.xlsx` (rate change) | `xlsx.js` → `loan.parseRevision` → `applyRevision` | `loans` (`revisions`, `rates`, projected EMIs) |
 | App backup JSON | `JSON.parse` → `importData` (merge or replace) | every backed-up store |
@@ -366,7 +376,7 @@ Each fetch is recorded in the import log as a `public` entry.
 ## 10. Conventions
 
 - **Dates** are local `YYYY-MM-DD` strings, which compare and sort as text. Timestamps are milliseconds since the epoch.
-- **Money** is shown with `Intl` using the `en-IN` locale (lakh/crore grouping), with the optional short form from `format.js`. When `pfPrivate` is on, amounts are hidden in Portfolio, Retirals, Loans and Net worth.
+- **Money** is shown with `Intl` using the `en-IN` locale (lakh/crore grouping), with the optional short form from `format.js`. When `pfPrivate` is on, amounts are hidden in Portfolio, Retirals, Loans, Bank accounts and Net worth.
 - **Ids** come from `crypto.randomUUID()`. Every personal record has `id` and `updatedAt`, which merge relies on.
 - **Comments** explain *why*, in plain language. Each module starts with a header comment on its purpose and what it keeps or drops.
 - **Sources:** any new outside source or derived figure gets an entry in `disclosures.js`.

@@ -56,6 +56,11 @@ export function fnoStatementSheet(sheets) {
 }
 
 const dayOf = v => (typeof v === 'number' ? new Date(Math.round((v - 25569) * 864e5)).toISOString().slice(0, 10) : toIso(String(v).slice(0, 10)));
+// Hours and minutes, from a date-time text or an Excel serial.
+export function timeOf(v) {
+  if (typeof v === 'number') return new Date(Math.round((v - 25569) * 864e5)).toISOString().slice(11, 16);
+  return String(v ?? '').match(/\d{2}:\d{2}/)?.[0] ?? '';
+}
 
 // The Tax P&L's Tradewise Exits sheet lists each F&O round trip with its own charges.
 function tradewiseExits(sheets) {
@@ -75,6 +80,7 @@ function tradewiseExits(sheets) {
     if (!x.symbol || !exit || !isNum(x.profit)) continue;
     exits.push({
       symbol: String(x.symbol).trim(), entry: dayOf(x['entry date']) || exit, exit, qty: num(x.quantity) || 0,
+      entryTime: timeOf(x['entry date']), exitTime: timeOf(x['exit date']),
       buyValue: num(x['buy value']) || 0, sellValue: num(x['sell value']) || 0, profit: num(x.profit),
       charges: charged.reduce((n, c) => n + (isNum(x[c]) ? num(x[c]) : 0), 0),
     });
@@ -162,6 +168,16 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
     const c = parseContract(symbol, list.find(t => t.expiry)?.expiry ?? '');
     const open = [];
     const events = [];
+    const legs = [];
+    const leg = (lot, qty, exit, exitTime, closePrice, amount) => {
+      const long = lot.qty > 0;
+      const opened = qty * lot.price;
+      const closed = closePrice == null ? opened + (long ? amount : -amount) : qty * closePrice;
+      legs.push({
+        symbol, entry: lot.date, entryTime: lot.time, exit, exitTime, qty, side: long ? 'buy' : 'sell', charges: 0,
+        buyValue: long ? opened : closed, sellValue: long ? closed : opened, profit: amount,
+      });
+    };
     let bought = 0, sold = 0, boughtQty = 0, soldQty = 0, shortFirst = null;
     for (const t of list) {
       const sign = t.side === 'buy' ? 1 : -1;
@@ -171,12 +187,14 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
       while (left > EPS && open.length && Math.sign(open[0].qty) !== sign) {
         const lot = open[0];
         const take = Math.min(left, Math.abs(lot.qty));
-        events.push({ date: t.date, amount: take * (sign < 0 ? t.price - lot.price : lot.price - t.price) });
+        const amount = take * (sign < 0 ? t.price - lot.price : lot.price - t.price);
+        events.push({ date: t.date, amount });
+        leg(lot, take, t.date, timeOf(t.time), t.price, amount);
         lot.qty -= Math.sign(lot.qty) * take;
         left -= take;
         if (Math.abs(lot.qty) < EPS) open.shift();
       }
-      if (left > EPS) open.push({ qty: sign * left, price: t.price });
+      if (left > EPS) open.push({ qty: sign * left, price: t.price, date: t.date, time: timeOf(t.time) });
     }
     const openQty = open.reduce((n, l) => n + l.qty, 0);
     const expired = c.expiry && c.expiry < today;
@@ -186,10 +204,14 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
       if (sheet) {
         const line = sheet.lines.find(l => l.symbol === symbol);
         const before = events.filter(e => e.date >= sheet.from && e.date <= sheet.to).reduce((n, e) => n + e.amount, 0);
-        events.push({ date: c.expiry, amount: line.realized - before });
+        const amount = line.realized - before;
+        events.push({ date: c.expiry, amount });
+        const size = open.reduce((n, l) => n + Math.abs(l.qty), 0);
+        open.forEach(l => leg(l, Math.abs(l.qty), c.expiry, '', null, amount * Math.abs(l.qty) / size));
         status = 'Settled at expiry';
       } else if (c.kind === 'CE' || c.kind === 'PE') {
         events.push({ date: c.expiry, amount: open.reduce((n, l) => n - l.qty * l.price, 0) });
+        open.forEach(l => leg(l, Math.abs(l.qty), c.expiry, '', 0, -l.qty * l.price));
         status = 'Expired worthless';
       } else {
         status = 'Settlement missing';
@@ -198,7 +220,7 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
     out.push({
       accountId, symbol, ...c, bought, sold, boughtQty, soldQty, openQty: status === 'Open' || status === 'Settlement missing' ? openQty : 0,
       openCost: open.reduce((n, l) => n + l.qty * l.price, 0), position: shortFirst ? 'Short' : 'Long',
-      events, pnl: events.reduce((n, e) => n + e.amount, 0), status,
+      events, legs, pnl: events.reduce((n, e) => n + e.amount, 0), status,
       first: list[0].date, last: events.at(-1)?.date ?? list.at(-1).date, trades: list.length,
     });
   }
@@ -210,7 +232,7 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
       if (!c) {
         c = {
           accountId: s.accountId, symbol: e.symbol, ...parseContract(e.symbol), bought: 0, sold: 0, boughtQty: 0, soldQty: 0, openQty: 0, openCost: 0,
-          position: e.buyValue ? 'Long' : 'Short', events: [], pnl: 0, status: 'Closed', first: e.entry, last: e.exit, trades: 0,
+          position: e.buyValue ? 'Long' : 'Short', events: [], legs: [], pnl: 0, status: 'Closed', first: e.entry, last: e.exit, trades: 0,
         };
         byKey.set(k, c);
         out.push(c);
@@ -220,6 +242,8 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
       c.boughtQty += e.qty;
       c.soldQty += e.qty;
       c.events.push({ date: e.exit, amount: e.profit, charges: e.charges });
+      // Which side opened is known only when the other side was worth nothing at expiry.
+      c.legs.push({ ...e, entryTime: e.entryTime ?? '', exitTime: e.exitTime ?? '', side: e.buyValue === 0 && e.sellValue > 0 ? 'sell' : e.sellValue === 0 && e.buyValue > 0 ? 'buy' : null });
       c.pnl += e.profit;
       c.trades++;
       if (e.entry < c.first) c.first = e.entry;
@@ -238,12 +262,183 @@ export function outerStatements(statements) {
     && o.from <= s.from && s.to <= o.to && (o.from < s.from || s.to < o.to || o.id < s.id)));
 }
 
+/* ---------- strategies ---------- */
+
+export const STRATEGY_NAMES = [
+  'Long call', 'Short call', 'Long put', 'Short put', 'Long future', 'Short future',
+  'Bull call spread', 'Bear call spread', 'Bull put spread', 'Bear put spread',
+  'Long straddle', 'Short straddle', 'Long strangle', 'Short strangle',
+  'Short iron condor', 'Long iron condor', 'Short iron butterfly', 'Long iron butterfly',
+  'Long butterfly', 'Short butterfly', 'Calendar spread', 'Diagonal spread', 'Ratio spread',
+  'Covered call', 'Protective put', 'Hedged future', 'Unknown',
+];
+
+const flip = s => (s === 'buy' ? 'sell' : s === 'sell' ? 'buy' : null);
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const named = (...parts) => ({ name: cap(parts.filter(Boolean).join(' ')), known: true });
+const UNKNOWN = { name: 'Unknown', known: false };
+
+// Every closed position as a leg, keyed so a review still finds it when the
+// same files are loaded again. Identical rows are told apart by their order.
+export function fnoLegs(contracts) {
+  const seen = new Map();
+  return contracts.flatMap(c => c.legs.map(l => {
+    const base = `${l.symbol}|${l.entry}|${l.exit}|${+l.qty.toFixed(4)}|${l.buyValue.toFixed(2)}|${l.sellValue.toFixed(2)}`;
+    const n = (seen.get(`${c.accountId}:${base}`) ?? 0) + 1;
+    seen.set(`${c.accountId}:${base}`, n);
+    return { ...l, key: `${base}#${n}`, accountId: c.accountId, underlying: c.underlying, kind: c.kind, strike: c.strike, expiry: c.expiry };
+  }));
+}
+
+// Names a set of legs by its shape. A side not known is left out of the name, as
+// with "Iron condor" rather than "Short iron condor".
+export function detectStrategy(raw) {
+  const merged = new Map();
+  for (const l of raw) {
+    const k = `${l.symbol}|${l.side ?? '?'}`;
+    const x = merged.get(k) ?? { ...l, qty: 0 };
+    x.qty += l.qty;
+    merged.set(k, x);
+  }
+  const legs = [...merged.values()];
+  if (!legs.length || new Set(legs.map(l => l.symbol)).size !== legs.length) return UNKNOWN;
+  if (legs.some(l => !['CE', 'PE', 'FUT'].includes(l.kind))) return UNKNOWN;
+  const word = l => (l.kind === 'FUT' ? 'future' : l.kind === 'CE' ? 'call' : 'put');
+  const dir = side => (side === 'buy' ? 'long' : side === 'sell' ? 'short' : '');
+  if (legs.length === 1) return named(dir(legs[0].side), word(legs[0]));
+  const expiries = new Set(legs.map(l => l.expiry));
+  const byStrike = [...legs].sort((a, b) => a.strike - b.strike);
+  // Butterfly: one kind, three strikes the same distance apart, quantities 1:2:1.
+  if (legs.length === 3 && expiries.size === 1 && legs.every(l => l.kind === legs[0].kind && l.kind !== 'FUT')) {
+    const [a, b, c] = byStrike;
+    if (b.strike - a.strike === c.strike - b.strike && Math.abs(a.qty - c.qty) < EPS && Math.abs(b.qty - 2 * a.qty) < EPS) {
+      const wing = a.side ?? c.side ?? flip(b.side);
+      return named(dir(wing), 'butterfly');
+    }
+    return UNKNOWN;
+  }
+  if (legs.some(l => Math.abs(l.qty - legs[0].qty) > EPS)) {
+    return legs.length === 2 && legs[0].kind === legs[1].kind && expiries.size === 1 ? named('ratio spread') : UNKNOWN;
+  }
+  const futs = legs.filter(l => l.kind === 'FUT');
+  if (futs.length) {
+    if (legs.length !== 2 || futs.length !== 1) return UNKNOWN;
+    const [f] = futs, o = legs.find(l => l !== f);
+    if (f.side === 'buy' && o.kind === 'CE' && o.side === 'sell') return named('covered call');
+    if (f.side === 'buy' && o.kind === 'PE' && o.side === 'buy') return named('protective put');
+    return named('hedged future');
+  }
+  if (legs.length === 2) {
+    const [a, b] = byStrike;
+    if (a.kind === b.kind) {
+      if (a.side && b.side && a.side === b.side) return UNKNOWN;
+      if (a.strike === b.strike) return expiries.size > 1 ? named('calendar spread') : UNKNOWN;
+      if (expiries.size > 1) return named('diagonal spread');
+      // A spread buys one strike and sells the other; buying the lower is bullish.
+      const low = a.side ?? flip(b.side);
+      return named(low === 'buy' ? 'bull' : low === 'sell' ? 'bear' : '', word(a), 'spread');
+    }
+    if (expiries.size > 1) return UNKNOWN;
+    if (a.side && b.side && a.side !== b.side) return UNKNOWN;
+    return named(dir(a.side ?? b.side), a.strike === b.strike ? 'straddle' : 'strangle');
+  }
+  if (legs.length === 4 && expiries.size === 1) {
+    const puts = byStrike.filter(l => l.kind === 'PE'), calls = byStrike.filter(l => l.kind === 'CE');
+    if (puts.length !== 2 || calls.length !== 2 || puts[1].strike > calls[0].strike) return UNKNOWN;
+    const [wingPut, innerPut] = puts, [innerCall, wingCall] = calls;
+    const inner = [innerPut.side, innerCall.side, flip(wingPut.side), flip(wingCall.side)].filter(Boolean);
+    if (new Set(inner).size > 1) return UNKNOWN;
+    return named(dir(inner[0]), innerPut.strike === innerCall.strike ? 'iron butterfly' : 'iron condor');
+  }
+  return UNKNOWN;
+}
+
+// An estimate of the money a strategy tied up, from its legs. Bought options use
+// the premium paid, which is exact. Hedged option sets use their largest possible
+// loss at expiry, which is close to the margin a broker blocks for them. Futures and
+// options sold without a hedge need the exchange's margin for the day, which the
+// files don't carry, so they get none. Returns { capital, basis } or { reason }.
+export function estimateCapital(raw) {
+  const merged = new Map();
+  for (const l of raw) {
+    const k = `${l.symbol}|${l.side ?? '?'}`;
+    const x = merged.get(k) ?? { ...l, qty: 0, buyValue: 0, sellValue: 0 };
+    x.qty += l.qty;
+    x.buyValue += l.buyValue;
+    x.sellValue += l.sellValue;
+    merged.set(k, x);
+  }
+  const legs = [...merged.values()];
+  if (legs.some(l => l.kind === 'FUT')) return { reason: 'Futures need the exchange margin' };
+  if (legs.some(l => l.kind !== 'CE' && l.kind !== 'PE')) return { reason: 'Contract not recognised' };
+  if (legs.some(l => !l.side)) return { reason: 'Set each leg\'s side in Review' };
+  // Bought to open, the buy value was paid at the start; sold to open, the sell value came in.
+  const paid = legs.filter(l => l.side === 'buy').reduce((n, l) => n + l.buyValue, 0);
+  const received = legs.filter(l => l.side === 'sell').reduce((n, l) => n + l.sellValue, 0);
+  if (legs.every(l => l.side === 'buy')) return { capital: paid, basis: 'Premium paid' };
+  if (new Set(legs.map(l => l.expiry)).size > 1) return { reason: 'Expiries differ, so margin depends on the day' };
+  const net = kind => legs.filter(l => l.kind === kind).reduce((n, l) => n + (l.side === 'buy' ? l.qty : -l.qty), 0);
+  if (net('CE') < -EPS || net('PE') < -EPS) return { reason: 'Sold options without a hedge need the exchange margin' };
+  const payoff = price => received - paid + legs.reduce((n, l) => {
+    const value = Math.max(l.kind === 'CE' ? price - l.strike : l.strike - price, 0) * l.qty;
+    return n + (l.side === 'buy' ? value : -value);
+  }, 0);
+  const worst = Math.min(payoff(0), ...legs.map(l => payoff(l.strike)));
+  const capital = Math.max(-worst, paid - received, 0);
+  return capital > 0 ? { capital, basis: 'Largest loss at expiry' } : { reason: 'No loss possible at expiry' };
+}
+
+const minutes = t =>(t ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)) : null);
+
+// Legs a review has claimed form its strategy. The rest are grouped by account,
+// trade date and underlying, then split where entries are over five minutes
+// apart, so two separate trades on one day stay apart.
+export function fnoStrategies(legs, saved) {
+  const claimed = new Set();
+  const groups = [];
+  const summary = (g, list) => ({
+    ...g, legs: list, entry: list[0].entry, underlying: list[0].underlying,
+    exit: list.reduce((d, l) => (l.exit > d ? l.exit : d), ''),
+    gross: list.reduce((n, l) => n + l.profit, 0), charges: list.reduce((n, l) => n + (l.charges ?? 0), 0),
+    time: list.map(l => l.entryTime).filter(Boolean).sort()[0] ?? '',
+  });
+  for (const s of saved) {
+    const list = legs.filter(l => l.accountId === s.accountId && s.legs.includes(l.key)).map(l => ({ ...l, side: s.sides?.[l.key] ?? l.side }));
+    if (!list.length) continue;
+    list.forEach(l => claimed.add(`${l.accountId}:${l.key}`));
+    const auto = detectStrategy(list);
+    groups.push(summary({ id: s.id, accountId: s.accountId, saved: s, name: s.name || auto.name, status: 'reviewed', note: s.note ?? '' }, list));
+  }
+  const buckets = new Map();
+  for (const l of legs.filter(x => !claimed.has(`${x.accountId}:${x.key}`))) {
+    const k = `${l.accountId}|${l.entry}|${l.underlying}`;
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(l);
+  }
+  for (const list of buckets.values()) {
+    list.sort((a, b) => (a.entryTime || '').localeCompare(b.entryTime || ''));
+    const clusters = [];
+    for (const l of list) {
+      const last = clusters.at(-1);
+      const gap = last ? minutes(l.entryTime) - minutes(last.at(-1).entryTime) : null;
+      if (last && !(gap > 5)) last.push(l);
+      else clusters.push([l]);
+    }
+    for (const c of clusters) {
+      const found = detectStrategy(c);
+      groups.push(summary({ id: `auto|${c[0].accountId}|${c[0].key}`, accountId: c[0].accountId, name: found.name, status: found.known ? 'auto' : 'unknown', note: '' }, c));
+    }
+  }
+  return groups.sort((a, b) => b.entry.localeCompare(a.entry) || b.time.localeCompare(a.time));
+}
+
 /* ---------- storage ---------- */
 
 const text = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
 const finite = (v, d = 0) => (Number.isFinite(v) ? v : d);
 const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const isId = v => typeof v === 'string' && /^[\w-]{1,100}$/.test(v);
+const hhmm = v => (typeof v === 'string' && /^\d{2}:\d{2}$/.test(v) ? v : '');
 
 export function cleanFnoTrade(x) {
   if (typeof x?.id !== 'string' || !isId(x.accountId) || !x.symbol || !isDate(x.date)) return null;
@@ -268,9 +463,23 @@ export function cleanFnoStatement(x) {
     })),
     tradewise: !!x.tradewise,
     exits: list(x.exits).filter(e => e?.symbol && isDate(e.exit) && Number.isFinite(e.profit)).slice(0, 20000).map(e => ({
-      symbol: text(e.symbol, 60), entry: isDate(e.entry) ? e.entry : e.exit, exit: e.exit, qty: finite(e.qty), buyValue: finite(e.buyValue),
+      symbol: text(e.symbol, 60), entry: isDate(e.entry) ? e.entry : e.exit, exit: e.exit, entryTime: hhmm(e.entryTime), exitTime: hhmm(e.exitTime),
+      qty: finite(e.qty), buyValue: finite(e.buyValue),
       sellValue: finite(e.sellValue), profit: e.profit, charges: finite(e.charges),
     })),
     updatedAt: finite(x.updatedAt, Date.now()),
+  };
+}
+
+// A reviewed strategy: which legs, its name, and the side of any leg set by hand.
+export function cleanFnoStrategy(x) {
+  if (typeof x?.id !== 'string' || !isId(x.accountId) || !Array.isArray(x.legs)) return null;
+  const legs = x.legs.filter(k => typeof k === 'string' && k).slice(0, 60).map(k => text(k, 200));
+  if (!legs.length) return null;
+  const sides = Object.fromEntries(Object.entries(x.sides && typeof x.sides === 'object' ? x.sides : {})
+    .filter(([k, v]) => legs.includes(k) && (v === 'buy' || v === 'sell')));
+  return {
+    id: text(x.id, 200), accountId: x.accountId, date: isDate(x.date) ? x.date : '', underlying: text(x.underlying, 40),
+    legs, sides, name: text(x.name, 60), note: text(x.note, 300), updatedAt: finite(x.updatedAt, Date.now()),
   };
 }

@@ -2,7 +2,7 @@
 // persistent storage for this app.
 
 const DB_NAME = 'superapp-notes';
-const DB_VERSION = 12;
+const DB_VERSION = 15;
 let dbPromise;
 
 function open() {
@@ -14,7 +14,7 @@ function open() {
       if (!db.objectStoreNames.contains('notes')) {
         db.createObjectStore('notes', { keyPath: 'id' }).createIndex('notebookId', 'notebookId');
       }
-      for (const store of ['payments', 'paymentRecords', 'paymentCategories', 'paymentTypes', 'brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements', 'retiralAccounts', 'retiralEntries', 'retiralStatements', 'loans', 'importLog']) {
+      for (const store of ['payments', 'paymentRecords', 'paymentCategories', 'paymentTypes', 'brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements', 'fnoStrategies', 'retiralAccounts', 'retiralEntries', 'retiralStatements', 'loans', 'bankAccounts', 'bankStatements', 'yahooBuckets', 'importLog']) {
         if (!db.objectStoreNames.contains(store)) db.createObjectStore(store, { keyPath: 'id' });
       }
       for (const store of ['market', 'priceMonths']) {

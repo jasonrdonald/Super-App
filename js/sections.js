@@ -19,6 +19,7 @@ export const SECTIONS = [
   { id: 'networth', name: 'Net worth', icon: 'columns', light: '#3730a3', dark: '#a5b4fc', app: true, presets: [] },
   { id: 'portfolio', name: 'Portfolio', icon: 'pie', light: '#7a6200', dark: '#e3c95a', app: true, presets: [] },
   { id: 'retirals', name: 'Retirals', icon: 'shield', light: '#b4400b', dark: '#fb9a5b', app: true, presets: [] },
+  { id: 'banks', name: 'Bank accounts', icon: 'bank', light: '#4d7c0f', dark: '#a3d65c', app: true, presets: [] },
   { id: 'loans', name: 'Loans', icon: 'home', light: '#a21caf', dark: '#ec8ef5', app: true, presets: [] },
   { id: 'work', name: 'Work', icon: 'briefcase', light: '#1d5fd1', dark: '#8fb3f7',
     presets: ['Goals', 'Meeting', 'Learning', 'Challenges'] },

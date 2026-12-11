@@ -4,7 +4,7 @@ import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
 import { parseBrokerFile } from './portfolio-import.js';
-import { KIND_LABEL, fnoContracts, outerStatements, cleanFnoTrade, cleanFnoStatement } from './fno.js';
+import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
 import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, setOffline, marketTickers, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
 import { mergeMonths, publicFiles, applyPublicFiles, publicSummary, zipFiles, unzipFiles } from './public-data.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
@@ -14,6 +14,7 @@ import { workbookBlob } from './xlsx-write.js';
 import { logImport, IMPORT_CATEGORIES, daysSince } from './import-log.js';
 import { tickerFor, companyPart } from './tickers.js';
 import { SOURCES, DATA_POINTS, BACKUP_FILES, BACKUP_CONTENTS, BACKUP_LEAVES_OUT, BACKUP_NEEDS_NOTHING } from './disclosures.js';
+import { bucketsView, bucketsAction } from './buckets-view.js';
 import { GROUPINGS, setIndexMembers, bandOf, orderBands, RATING_SCALES, momentumRating, growthRating, valuationRating, profitabilityRating, verdictRating } from './ratings.js';
 
 const KINDS = { stock: 'Stocks', mf: 'Mutual funds', crypto: 'Crypto' };
@@ -412,12 +413,27 @@ function consolidatedLines() {
   return [...byTicker.values()].map(mergeLines);
 }
 
+// Each broker's positions, events and corporate actions, for the Yahoo buckets to
+// check against. US amounts convert to rupees with `rate`.
+export function bucketSources() {
+  return accounts().map(a => {
+    const c = computed(a);
+    return {
+      account: { id: a.id, name: a.name, kind: a.kind },
+      market: isUsd(a) ? 'US' : a.kind === 'crypto' ? 'CR' : a.kind === 'mf' ? 'MF' : 'IN',
+      rate: isUsd(a) ? fxRate() : 1,
+      positions: [...c.positions.values()], lines: c.lines, actions: allActions(marketFor(a)),
+    };
+  });
+}
+
 export const portfolioNav = () => [
   { id: 'home', name: 'Overview', icon: 'pie', href: HOME },
   { id: 'consolidated', name: 'Consolidated', icon: 'list', href: `${HOME}/consolidated` },
   { id: 'reports', name: 'Reports', icon: 'file', href: `${HOME}/reports` },
   { id: 'analysis', name: 'Analysis', icon: 'chart', href: `${HOME}/analysis` },
   { id: 'transfers', name: 'Transfers', icon: 'swap', href: `${HOME}/transfers` },
+  { id: 'buckets', name: 'Yahoo buckets', icon: 'columns', href: `${HOME}/buckets` },
   ...(accounts().length ? [{ id: 'brokers', name: 'Brokers', icon: 'briefcase', children: accounts().map(a => ({ id: a.id, name: a.name, icon: a.kind === 'crypto' ? 'cloud' : a.kind === 'mf' ? 'chart' : 'card', href: accountPath(a.id) })) }] : []),
   { id: 'imports', name: 'Data imports', icon: 'clock', href: `${HOME}/imports`, foot: true },
   { id: 'data', name: 'Data sources', icon: 'settings', href: `${HOME}/data`, foot: true },
@@ -425,7 +441,7 @@ export const portfolioNav = () => [
 ];
 
 export function portfolioRouteValid(r) {
-  if (['home', 'add', 'reports', 'analysis', 'transfers', 'consolidated', 'data', 'imports', 'disclosure'].includes(r.page)) return true;
+  if (['home', 'add', 'reports', 'analysis', 'transfers', 'consolidated', 'buckets', 'data', 'imports', 'disclosure'].includes(r.page)) return true;
   if (!accountById(r.id)) return false;
   if (r.page === 'stock') return !!computed(accountById(r.id)).positions.get(r.symbol);
   return ['account', 'reconcile', 'trade'].includes(r.page);
@@ -1120,6 +1136,7 @@ export const portfolioBackupText = () => JSON.stringify({
   brokerFees: A.S.brokerFees,
   fnoTrades: A.S.fnoTrades,
   fnoStatements: A.S.fnoStatements,
+  fnoStrategies: A.S.fnoStrategies,
   market: A.S.market,
 }, null, 1);
 
@@ -1146,7 +1163,7 @@ async function saveBackup() {
 
 // Market data stays: it is public, and slow to load again.
 async function clearBrokers() {
-  for (const store of ['brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements']) {
+  for (const store of ['brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements', 'fnoStrategies']) {
     await db.clear(store);
     A.S[store] = [];
   }
@@ -1200,6 +1217,7 @@ async function restoreBackup(file) {
   await merge('brokerFees', rows('brokerFees', cleanFee).filter(f => ids.has(f.accountId)), 'id', edited);
   await merge('fnoTrades', rows('fnoTrades', cleanFnoTrade).filter(t => ids.has(t.accountId)), 'id', edited);
   await merge('fnoStatements', rows('fnoStatements', cleanFnoStatement).filter(s => ids.has(s.accountId)), 'id', edited);
+  await merge('fnoStrategies', rows('fnoStrategies', cleanFnoStrategy).filter(s => ids.has(s.accountId)), 'id', edited);
   await merge('market', rows('market', cleanMarket), 'symbol', m => Math.max(m.eventsAt ?? 0, m.quotedAt ?? 0));
   A.markDirty();
   invalidate();
@@ -1914,6 +1932,127 @@ function dividendReport() {
 
 const signedCell = v => `<td class="num ${tone(v)}">${Math.abs(v) > 0.005 ? money(v, true) : '–'}</td>`;
 
+// The F&O report shows totals, or each trade date's strategies.
+const fnoView = () => (A.ls.get('pfFnoView', 'summary') === 'trades' ? 'trades' : 'summary');
+const FNO_SHOW = { all: 'All trades', unknown: 'Needs review', reviewed: 'Reviewed' };
+const fnoShow = () => (FNO_SHOW[A.ls.get('pfFnoShow', 'all')] ? A.ls.get('pfFnoShow', 'all') : 'all');
+const FNO_BADGE = { auto: 'Worked out', reviewed: 'Reviewed', unknown: 'Needs review' };
+let fnoGroups = [];
+
+const shortDay = d => A.fmt(new Date(`${d}T00:00:00`), { day: 'numeric', month: 'short' });
+// A position filled in parts shows once, with its whole quantity.
+const mergedLegs = legs => [...legs.reduce((m, l) => {
+  const k = `${l.symbol}|${l.side ?? ''}`;
+  m.set(k, m.has(k) ? { ...m.get(k), qty: m.get(k).qty + l.qty } : l);
+  return m;
+}, new Map()).values()];
+const legText = l => `${l.side === 'buy' ? 'B' : l.side === 'sell' ? 'S' : '?'} ${l.kind === 'FUT' ? 'FUT' : `${l.strike ?? ''} ${l.kind}`}${l.expiry ? ` ${shortDay(l.expiry)}` : ''} ×${qtyText(l.qty)}`;
+
+// Each trade date's legs, grouped into strategies and named by their shape.
+function fnoTradesView(contracts, ids, nameOf, traders) {
+  const legs = fnoLegs(contracts);
+  fnoGroups = fnoStrategies(legs, A.S.fnoStrategies.filter(s => ids.has(s.accountId))).map(g => ({ ...g, cap: estimateCapital(g.legs) }));
+  const inSel = fnoGroups.filter(g => inYear(g.entry));
+  const show = fnoShow();
+  const list = inSel.filter(g => show === 'all' || g.status === show);
+  const sum = (xs, fn) => xs.reduce((n, x) => n + fn(x), 0);
+  const gross = sum(inSel, g => g.gross), charges = sum(inSel, g => g.charges);
+  const count = status => inSel.filter(g => g.status === status).length;
+  const byName = new Map();
+  for (const g of inSel) {
+    const row = byName.get(g.name) ?? { name: g.name, count: 0, wins: 0, gross: 0, charges: 0, capital: 0, capNet: 0, capCount: 0 };
+    row.count++;
+    if (g.cap.capital) {
+      row.capital += g.cap.capital;
+      row.capNet += g.gross - g.charges;
+      row.capCount++;
+    }
+    if (g.gross - g.charges > 0) row.wins++;
+    row.gross += g.gross;
+    row.charges += g.charges;
+    byName.set(g.name, row);
+  }
+  const sides = inSel.flatMap(g => g.legs).filter(l => !l.side).length;
+  const costed = inSel.filter(g => g.cap.capital).length;
+  const onCapital = (net, capital) => (capital ? pct(net / capital * 100) : '–');
+  return `
+    <div class="stats">
+      ${stat(`Strategies${info('fnoStrategies')}`, String(inSel.length), A.plural(sum(inSel, g => g.legs.length), 'leg'))}
+      ${stat('Worked out', String(count('auto') + count('reviewed')), `${count('reviewed')} reviewed by you`)}
+      ${stat('Needs review', String(count('unknown')), count('unknown') ? 'Marked Unknown' : 'None left')}
+      ${stat('Net P&L', money(gross - charges, true), 'After each trade\'s charges', tone(gross - charges))}
+    </div>
+    ${byName.size ? `<section class="panel"><h2>By strategy</h2><div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th>Strategy</th><th class="num">Trades</th><th class="num">Win rate</th><th class="num">Gross P&L</th><th class="num">Charges</th><th class="num">Net P&L</th><th class="num">Capital (est.)</th><th class="num">Return on capital</th></tr></thead>
+      <tbody>${[...byName.values()].sort((a, b) => (b.gross - b.charges) - (a.gross - a.charges)).map(r => `<tr><td>${A.esc(r.name)}</td><td class="num">${r.count}</td><td class="num">${(r.wins / r.count * 100).toFixed(0)}%</td>${signedCell(r.gross)}<td class="num">${money(r.charges)}</td>${signedCell(r.gross - r.charges)}<td class="num">${r.capCount ? `${money(r.capital / r.capCount)}<small>average of ${r.capCount}</small>` : '–'}</td><td class="num ${tone(r.capNet)}">${r.capCount ? onCapital(r.capNet, r.capital) : '–'}${r.capCount && r.capCount < r.count ? `<small>${r.capCount} of ${r.count} trades</small>` : ''}</td></tr>`).join('')}</tbody>
+    </table></div></section>` : ''}
+    <section class="panel">
+      <h2>Trades by date</h2>
+      <div class="pf-sort pf-filters"><label for="r-fno-show">Show</label><select class="select" id="r-fno-show">${Object.entries(FNO_SHOW).map(([k, label]) => `<option value="${k}"${k === show ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
+      ${sides ? `<p class="muted small chart-note">${A.plural(sides, 'leg')} show ? for the side: the Tax P&L doesn't say whether a leg was bought or sold to open, except when one side was worth nothing at expiry. Set it in Review, or load the F&O tradebook for those dates.</p>` : ''}
+      <p class="muted small chart-note">Capital is estimated for ${costed} of ${A.plural(inSel.length, 'trade')}. Bought options use the premium paid. Hedged sets such as spreads, condors and butterflies use their largest loss at expiry, close to the margin a broker blocks. Futures and options sold without a hedge need the exchange's margin for the day, which your files don't include.</p>
+      ${list.length ? `<div class="holdings-wrap"><table class="holdings lots fno-trades">
+        <thead><tr><th>Trade date</th><th>Underlying</th><th>Strategy</th><th>Legs</th><th>Closed</th><th class="num">Capital (est.)</th><th class="num">Gross P&L</th><th class="num">Net P&L</th><th class="num">Return</th><th><span class="sr-only">Review</span></th></tr></thead>
+        <tbody>${list.map(g => `<tr>
+          <td>${day(g.entry)}${g.time ? `<small>${g.time}</small>` : ''}</td>
+          <td>${A.esc(g.underlying)}${traders > 1 ? `<small>${A.esc(nameOf(g.accountId))}</small>` : ''}</td>
+          <td><strong>${A.esc(g.name)}</strong><small class="fno-badge ${g.status}">${FNO_BADGE[g.status]}</small>${g.note ? `<small>${A.esc(g.note)}</small>` : ''}</td>
+          <td class="fno-legs">${mergedLegs(g.legs).map(l => `<span>${A.esc(legText(l))}</span>`).join('')}</td>
+          <td>${day(g.exit)}</td>
+          <td class="num">${g.cap.capital ? `${money(g.cap.capital)}<small>${g.cap.basis}</small>` : `–<small>${A.esc(g.cap.reason)}</small>`}</td>
+          ${signedCell(g.gross)}${signedCell(g.gross - g.charges)}
+          <td class="num ${tone(g.gross - g.charges)}">${g.cap.capital ? onCapital(g.gross - g.charges, g.cap.capital) : '–'}</td>
+          <td><button class="btn sm" data-act="pf-fno-review" data-id="${A.esc(g.id)}">Review</button></td>
+        </tr>`).join('')}</tbody>
+      </table></div>` : `<p class="muted">No trades to show for this choice.</p>`}
+    </section>
+    <p class="muted small">Legs opened on the same day in the same underlying, within five minutes of each other, are taken as one strategy and named by their shape: calls and puts, strikes, expiries and quantities. Anything that doesn't match a known shape, such as two separate trades or a future with options, is marked Unknown for you to review. Review lets you name the strategy, pick its legs from that day and set each leg's side. B is bought to open, S sold to open. Charges here are each trade's own, from the Tax P&L's tradewise exits, so the total can differ a little from the Summary, which uses the statement's charges by head and other debits.</p>`;
+}
+
+async function reviewFnoStrategy(id) {
+  const g = fnoGroups.find(x => x.id === id);
+  if (!g) return;
+  // The day's other legs in that underlying can join, unless another review holds them.
+  const others = fnoGroups.filter(x => x !== g && x.accountId === g.accountId && x.entry === g.entry && x.underlying === g.underlying && x.status !== 'reviewed');
+  const legs = [...g.legs.map(l => ({ l, on: true })), ...others.flatMap(x => x.legs.map(l => ({ l, on: false })))];
+  const AUTO = '__auto';
+  const chosen = g.saved?.name && STRATEGY_NAMES.includes(g.saved.name) ? g.saved.name : AUTO;
+  const custom = g.saved?.name && !STRATEGY_NAMES.includes(g.saved.name) ? g.saved.name : '';
+  const v = await formDialog(`${g.underlying} on ${day(g.entry)}`, `
+    <label class="f"><span>Strategy</span><select name="name"><option value="${AUTO}"${chosen === AUTO ? ' selected' : ''}>Work it out from the legs (${A.esc(detectStrategy(g.legs).name)})</option>${STRATEGY_NAMES.map(n => `<option${n === chosen ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+    <label class="f"><span>Or your own name</span><input name="custom" maxlength="60" value="${A.esc(custom)}" placeholder="Used instead of the list"></label>
+    <p class="muted small">Tick the legs in this strategy and set whether each was bought or sold to open. Unticked legs stay with the day's other trades.</p>
+    <div class="holdings-wrap"><table class="holdings lots">
+      <thead><tr><th><span class="sr-only">In</span></th><th>Leg</th><th>Opened</th><th>Side</th><th class="num">P&L</th></tr></thead>
+      <tbody>${legs.map(({ l, on }, i) => `<tr>
+        <td><input type="checkbox" name="in${i}"${on ? ' checked' : ''} aria-label="Include ${A.esc(l.symbol)}"></td>
+        <td>${A.esc(l.symbol)}<small>×${qtyText(l.qty)}, closed ${day(l.exit)}</small></td>
+        <td>${l.entryTime || '–'}</td>
+        <td><select class="select" name="side${i}" aria-label="Side of ${A.esc(l.symbol)}"><option value="">?</option><option value="buy"${l.side === 'buy' ? ' selected' : ''}>Buy</option><option value="sell"${l.side === 'sell' ? ' selected' : ''}>Sell</option></select></td>
+        ${signedCell(l.profit)}
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <label class="f"><span>Note</span><input name="note" maxlength="300" value="${A.esc(g.saved?.note ?? '')}"></label>
+    ${g.saved ? '<label class="switch"><input type="checkbox" name="reset"><span>Forget this review and work it out again</span></label>' : ''}`, 'Save');
+  if (!v) return;
+  if (v.reset && g.saved) {
+    await db.del('fnoStrategies', g.saved.id);
+    A.S.fnoStrategies = A.S.fnoStrategies.filter(s => s.id !== g.saved.id);
+    A.markDirty();
+    return A.refresh();
+  }
+  const picked = legs.map((x, i) => ({ ...x, i })).filter(x => v[`in${x.i}`]);
+  if (!picked.length) return A.toast('Pick at least one leg.');
+  const sides = Object.fromEntries(picked.filter(x => v[`side${x.i}`]).map(x => [x.l.key, v[`side${x.i}`]]));
+  const rec = {
+    id: g.saved?.id ?? `${g.accountId}:${g.entry}:${Date.now().toString(36)}`, accountId: g.accountId, date: g.entry, underlying: g.underlying,
+    legs: picked.map(x => x.l.key), sides, name: v.custom.trim() || (v.name === AUTO ? '' : v.name), note: v.note.trim(), updatedAt: Date.now(),
+  };
+  A.S.fnoStrategies = [...A.S.fnoStrategies.filter(s => s.id !== rec.id), rec];
+  await A.persist('fnoStrategies', rec);
+  A.refresh();
+}
+
 // Futures and options, contract by contract. Profit counts on the day a position
 // closes; charges come from the P&L statements, which the tradebook leaves out.
 function fnoReport() {
@@ -1922,9 +2061,13 @@ function fnoReport() {
   const sheets = outerStatements(A.S.fnoStatements.filter(s => ids.has(s.accountId)));
   const contracts = fnoContracts(A.S.fnoTrades.filter(t => ids.has(t.accountId)), sheets);
   const years = [...new Set([...contracts.flatMap(c => [c.first, ...c.events.map(e => e.date)]), ...sheets.map(s => s.from)].map(fyStart))].sort((a, b) => b - a);
-  const filters = reportFilters(years);
+  const view = fnoView();
+  const filters = reportFilters(years, `<label for="r-fno-view">View</label><select class="select" id="r-fno-view"><option value="summary"${view === 'summary' ? ' selected' : ''}>Summary</option><option value="trades"${view === 'trades' ? ' selected' : ''}>By trade date</option></select>`);
   if (!contracts.length && !sheets.length) {
     return `${filters}<div class="empty">${icon('chart')}<p>No futures or options yet. On a broker's page, load Zerodha's Tax P&L reports, or the F&O tradebook and F&O P&L statement, from Console.</p></div>`;
+  }
+  if (view === 'trades') {
+    return filters + fnoTradesView(contracts, ids, nameOf, new Set([...contracts.map(c => c.accountId), ...sheets.map(s => s.accountId)]).size);
   }
   const sum = (list, fn) => list.reduce((n, x) => n + fn(x), 0);
   const inSel = c => sum(c.events.filter(e => inYear(e.date)), e => e.amount);
@@ -3431,6 +3574,8 @@ function reportsView(r) {
   A.$('#r-perf')?.addEventListener('change', e => { A.ls.set('pfPerfGroup', e.target.value); reportsView(r); });
   A.$('#r-payers')?.addEventListener('change', e => { A.ls.set('pfPayersOnly', e.target.checked); reportsView(r); });
   A.$('#r-skip-resets')?.addEventListener('change', e => { A.ls.set('pfPerfSkipResets', e.target.checked); reportsView(r); });
+  A.$('#r-fno-view')?.addEventListener('change', e => { A.ls.set('pfFnoView', e.target.value); reportsView(r); });
+  A.$('#r-fno-show')?.addEventListener('change', e => inPlace(() => A.ls.set('pfFnoShow', e.target.value)));
   A.$('#r-skip-short')?.addEventListener('change', e => { A.ls.set('pfTimelineSkipShort', e.target.checked); reportsView(r); });
   A.$('#r-market')?.addEventListener('change', e => { A.ls.set('pfTimelineMarket', e.target.checked); reportsView(r); refreshMonthly(); });
 }
@@ -4086,7 +4231,7 @@ async function accountMenu(id) {
     A.S.earnContracts = A.S.earnContracts.filter(c => c.accountId !== id);
     for (const f of A.S.brokerFees.filter(x => x.accountId === id)) await db.del('brokerFees', f.id);
     A.S.brokerFees = A.S.brokerFees.filter(f => f.accountId !== id);
-    for (const store of ['fnoTrades', 'fnoStatements']) {
+    for (const store of ['fnoTrades', 'fnoStatements', 'fnoStrategies']) {
       for (const x of A.S[store].filter(y => y.accountId === id)) await db.del(store, x.id);
       A.S[store] = A.S[store].filter(y => y.accountId !== id);
     }
@@ -4113,6 +4258,8 @@ export async function portfolioAction(b) {
     case 'pf-menu': return accountMenu(id);
     case 'pf-home-menu': return homeMenu();
     case 'pf-load': return A.$('#pf-files')?.click();
+    case 'pf-yb-clear': return bucketsAction(b, A);
+    case 'pf-fno-review': return reviewFnoStrategy(id);
     case 'pf-refresh': return refreshMarket(true);
     case 'pf-public-backup': return backupPublic();
     case 'pf-backup': return saveBackup();
@@ -4192,6 +4339,7 @@ export function portfolioView(r) {
   else if (mergedPage) consolidatedView();
   else if (r.page === 'reports' || r.page === 'analysis') reportsView(r);
   else if (r.page === 'transfers') transfersView();
+  else if (r.page === 'buckets') bucketsView(r, { A, hero, stat, sources: bucketSources });
   else if (r.page === 'data') dataView();
   else if (r.page === 'imports') importsView();
   else if (r.page === 'disclosure') disclosureView();

@@ -11,7 +11,7 @@ export const initImportLog = helpers => { A = helpers; };
 // Oldest entries go once the log passes this, so hourly market loads can't grow it forever.
 const MAX_ENTRIES = 2000;
 
-export const IMPORT_CATEGORIES = { broker: 'Broker data', public: 'Public data', retirals: 'Retirals', loans: 'Loans', backup: 'Backups' };
+export const IMPORT_CATEGORIES = { broker: 'Broker data', public: 'Public data', retirals: 'Retirals', loans: 'Loans', banks: 'Bank accounts', backup: 'Backups' };
 
 // Adds an entry. `points` is how many data points the load brought in, `dataTo` the
 // latest date its data covers (yyyy-mm-dd) when there is one.

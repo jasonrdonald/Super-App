@@ -7,11 +7,14 @@ import { SECTIONS, NOTE_SECTIONS, DEFAULT_SECTION, sectionById, isNoteSection } 
 import { cleanPayment, cleanRecord, cleanCategory, cleanType } from './payments.js';
 import { PAY_PAGES, initPayments, paymentsView, paymentAction, payRouteValid, attentionNow } from './payments-view.js';
 import { cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote as cleanPortfolioNote } from './portfolio.js';
-import { cleanFnoTrade, cleanFnoStatement } from './fno.js';
+import { cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
 import { initNetworth, networthView, networthAction, networthNav, networthTileText } from './networth-view.js';
 import { initImportLog, cleanImportLog, logImport } from './import-log.js';
 import { initLoans, loansView, loansAction, loansRouteValid, loansNav, loansTileText } from './loans-view.js';
 import { cleanLoan } from './loan.js';
+import { initBanks, banksView, banksAction, banksRouteValid, banksNav, banksTileText } from './banks-view.js';
+import { cleanBankAccount, cleanBankStatement } from './bank.js';
+import { cleanYahooBucket } from './yahoo.js';
 import { initRetirals, retiralsView, retiralsAction, retiralsRouteValid, retiralsNav, retiralsTileText } from './retirals-view.js';
 import { cleanRetiralAccount, cleanRetiralEntry, cleanRetiralStatement } from './epf.js';
 import { initPortfolio, portfolioView, portfolioAction, portfolioRouteValid, portfolioNav, portfolioTileText, portfolioChanged } from './portfolio-view.js';
@@ -49,10 +52,14 @@ const S = {
   brokerFees: [],
   fnoTrades: [],
   fnoStatements: [],
+  fnoStrategies: [],
   retiralAccounts: [],
   retiralEntries: [],
   retiralStatements: [],
   loans: [],
+  bankAccounts: [],
+  bankStatements: [],
+  yahooBuckets: [],
   importLog: [],
   priceMonths: [],
   market: [],
@@ -249,10 +256,14 @@ const snapshot = () => ({
   brokerFees: S.brokerFees,
   fnoTrades: S.fnoTrades,
   fnoStatements: S.fnoStatements,
+  fnoStrategies: S.fnoStrategies,
   retiralAccounts: S.retiralAccounts,
   retiralEntries: S.retiralEntries,
   retiralStatements: S.retiralStatements,
   loans: S.loans,
+  bankAccounts: S.bankAccounts,
+  bankStatements: S.bankStatements,
+  yahooBuckets: S.yahooBuckets,
   importLog: S.importLog,
 });
 
@@ -361,8 +372,8 @@ async function importData(data) {
   await db.putMany('notebooks', nbChanged);
   await db.putMany('notes', noteChanged);
   for (const [store, clean] of [['paymentCategories', cleanCategory], ['paymentTypes', cleanType], ['payments', cleanPayment], ['paymentRecords', cleanRecord],
-    ['brokerAccounts', cleanAccount], ['trades', cleanTrade], ['brokerHoldings', cleanHoldingsFile], ['portfolioActions', cleanAdjustment], ['portfolioNotes', cleanPortfolioNote], ['earnContracts', cleanContract], ['transfers', cleanTransfer], ['brokerFees', cleanFee], ['fnoTrades', cleanFnoTrade], ['fnoStatements', cleanFnoStatement],
-    ['retiralAccounts', cleanRetiralAccount], ['retiralEntries', cleanRetiralEntry], ['retiralStatements', cleanRetiralStatement], ['loans', cleanLoan], ['importLog', cleanImportLog]]) {
+    ['brokerAccounts', cleanAccount], ['trades', cleanTrade], ['brokerHoldings', cleanHoldingsFile], ['portfolioActions', cleanAdjustment], ['portfolioNotes', cleanPortfolioNote], ['earnContracts', cleanContract], ['transfers', cleanTransfer], ['brokerFees', cleanFee], ['fnoTrades', cleanFnoTrade], ['fnoStatements', cleanFnoStatement], ['fnoStrategies', cleanFnoStrategy],
+    ['retiralAccounts', cleanRetiralAccount], ['retiralEntries', cleanRetiralEntry], ['retiralStatements', cleanRetiralStatement], ['loans', cleanLoan], ['bankAccounts', cleanBankAccount], ['bankStatements', cleanBankStatement], ['yahooBuckets', cleanYahooBucket], ['importLog', cleanImportLog]]) {
     const items = (Array.isArray(data[store]) ? data[store] : []).map(clean).filter(Boolean);
     await db.putMany(store, items.map(x => merge(S[store], x, true)).filter(Boolean));
   }
@@ -426,6 +437,7 @@ function parseRoute(hash) {
     return { name: 'retirals', section: p[1], page, id: p[3] };
   }
   if (p[0] === 's' && p[1] === 'networth') return { name: 'networth', section: p[1], page: p[2] === 'milestones' ? 'milestones' : 'home', id: p[2] === 'milestones' ? 'milestones' : undefined };
+  if (p[0] === 's' && p[1] === 'banks') return { name: 'banks', section: p[1], page: p[2] === 'a' && p[3] ? 'account' : p[2] === 'interest' ? 'interest' : 'home', id: p[2] === 'interest' ? 'interest' : p[3] };
   if (p[0] === 's' && p[1] === 'loans') return { name: 'loans', section: p[1], page: p[2] === 'l' && p[3] ? 'loan' : 'home', id: p[3] };
   if (p[0] === 's' && p[1] === 'portfolio') {
     const base = { name: 'portfolio', section: p[1] };
@@ -434,6 +446,7 @@ function parseRoute(hash) {
     if (p[2] === 'reports' || p[2] === 'analysis') return { ...base, page: p[2], tab: p[3] };
     if (p[2] === 'transfers') return { ...base, page: 'transfers' };
     if (p[2] === 'consolidated') return { ...base, page: 'consolidated' };
+    if (p[2] === 'buckets') return { ...base, page: 'buckets', tab: p.slice(3).join('/') || undefined };
     if (p[2] === 'data' || p[2] === 'imports' || p[2] === 'disclosure') return { ...base, page: p[2] };
     if (p[2] !== 'a' || !p[3]) return null;
     if (p[4] === 'h') return { ...base, page: 'stock', id: p[3], symbol: p[5] };
@@ -452,7 +465,7 @@ function parseRoute(hash) {
   return null;
 }
 
-const routeValid = r => !!r && (!r.section || !!sectionById(r.section)) && (!r.nb || !!nbById(r.nb)) && (r.name !== 'note' || !!noteById(r.id)) && (r.name !== 'payments' || payRouteValid(r)) && (r.name !== 'retirals' || retiralsRouteValid(r)) && (r.name !== 'loans' || loansRouteValid(r)) && (r.name !== 'portfolio' || portfolioRouteValid(r));
+const routeValid = r => !!r && (!r.section || !!sectionById(r.section)) && (!r.nb || !!nbById(r.nb)) && (r.name !== 'note' || !!noteById(r.id)) && (r.name !== 'payments' || payRouteValid(r)) && (r.name !== 'retirals' || retiralsRouteValid(r)) && (r.name !== 'loans' || loansRouteValid(r)) && (r.name !== 'banks' || banksRouteValid(r)) && (r.name !== 'portfolio' || portfolioRouteValid(r));
 
 function go(hash, replace = false) {
   if (replace) location.replace(hash);
@@ -524,6 +537,7 @@ function renderView() {
   else if (r.name === 'portfolio') portfolioView(r);
   else if (r.name === 'retirals') retiralsView(r);
   else if (r.name === 'loans') loansView(r);
+  else if (r.name === 'banks') banksView(r);
   else if (r.name === 'networth') networthView(r);
   else if (r.name === 'settings') settingsView();
   else listView(r);
@@ -589,8 +603,8 @@ function renderDrawer() {
   }
 
   const payPage = ['add', 'edit', 'p'].includes(r.page) ? 'manage' : r.page;
-  const pages = sec?.id === 'payments' ? PAY_PAGES : sec?.id === 'retirals' ? retiralsNav() : sec?.id === 'loans' ? loansNav() : sec?.id === 'networth' ? networthNav() : sec?.app ? portfolioNav() : [];
-  const current = sec?.id === 'payments' ? payPage : ['reports', 'analysis', 'transfers', 'consolidated', 'data', 'disclosure'].includes(r.page) ? r.page : r.id ?? 'home';
+  const pages = sec?.id === 'payments' ? PAY_PAGES : sec?.id === 'retirals' ? retiralsNav() : sec?.id === 'loans' ? loansNav() : sec?.id === 'banks' ? banksNav() : sec?.id === 'networth' ? networthNav() : sec?.app ? portfolioNav() : [];
+  const current = sec?.id === 'payments' ? payPage : ['reports', 'analysis', 'transfers', 'consolidated', 'buckets', 'data', 'disclosure'].includes(r.page) ? r.page : r.id ?? 'home';
   const pageLink = p => row(current === p.id, `<a class="label" href="${p.href}">${icon(p.icon)}<span>${esc(p.name)}</span></a>`);
   // Open by default, so the stored key means closed. A closed group marks the page inside it.
   const pageGroup = p => {
@@ -641,6 +655,7 @@ function homeView() {
     if (s.id === 'retirals') return S.retiralAccounts.length ? retiralsTileText() : '';
     if (s.id === 'networth') return networthTileText();
     if (s.id === 'loans') return S.loans.length ? loansTileText() : '';
+    if (s.id === 'banks') return S.bankAccounts.length ? banksTileText() : '';
     if (s.app) return S.brokerAccounts.length ? portfolioTileText() : '';
     const k = countIn(s.id);
     return k ? plural(k, 'note') : '';
@@ -1277,6 +1292,7 @@ view.addEventListener('click', async e => {
   if (b.dataset.act.startsWith('pf-')) return portfolioAction(b);
   if (b.dataset.act.startsWith('ret-')) return retiralsAction(b);
   if (b.dataset.act.startsWith('loan-')) return loansAction(b);
+  if (b.dataset.act.startsWith('bank-')) return banksAction(b);
   if (b.dataset.act.startsWith('nw-')) return networthAction(b);
   switch (b.dataset.act) {
     case 'drawer': return openDrawer();
@@ -1366,10 +1382,11 @@ async function init() {
   initPortfolio(helpers);
   initRetirals(helpers);
   initLoans(helpers);
+  initBanks(helpers);
   initNetworth(helpers);
   initImportLog(helpers);
   try {
-    const stores = ['notebooks', 'notes', 'payments', 'paymentRecords', 'paymentCategories', 'paymentTypes', 'brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements', 'retiralAccounts', 'retiralEntries', 'retiralStatements', 'loans', 'importLog', 'market', 'priceMonths'];
+    const stores = ['notebooks', 'notes', 'payments', 'paymentRecords', 'paymentCategories', 'paymentTypes', 'brokerAccounts', 'trades', 'brokerHoldings', 'portfolioActions', 'portfolioNotes', 'earnContracts', 'transfers', 'brokerFees', 'fnoTrades', 'fnoStatements', 'fnoStrategies', 'retiralAccounts', 'retiralEntries', 'retiralStatements', 'loans', 'bankAccounts', 'bankStatements', 'yahooBuckets', 'importLog', 'market', 'priceMonths'];
     (await Promise.all(stores.map(db.all))).forEach((rows, i) => { S[stores[i]] = rows; });
   } catch (e) {
     view.innerHTML = `<div class="empty">${icon('file')}<p>Could not open local storage: ${esc(e.message)}</p></div>`;
