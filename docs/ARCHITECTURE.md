@@ -45,8 +45,8 @@ flowchart LR
     IDB[("IndexedDB<br/>superapp-notes v15")]
     LS[("localStorage<br/>preferences, timestamps")]
   end
-  Files["User files<br/>broker xlsx/csv, EPF PDF,<br/>NPS CSV, PPF xlsx, LIC PDF,<br/>loan PDF/xlsx, backups"]
-  Market["Public market APIs<br/>TradingView, Yahoo (via relay),<br/>NSE (via relay), MFapi, CoinGecko"]
+  Files["User files<br/>statements and exports<br/>(xlsx, csv, pdf), backups"]
+  Market["Public market data<br/>(quotes, history, NAVs)"]
   Drive["Google Drive<br/>(drive.file scope)"]
 
   UI --> Views --> Domain
@@ -87,13 +87,13 @@ js/
   retirals-view.js       Retirals dashboard + EPF / NPS / PPF / LIC pages
   loans-view.js          Loans list, loan page, charts, revisions
   banks-view.js          Bank accounts: balances, interest income report, account pages
-  buckets-view.js        Portfolio's Yahoo buckets: each Yahoo portfolio, its reconciliation, and Fix Yahoo with corrected CSV export
+  buckets-view.js        Portfolio buckets: each tracker portfolio, its reconciliation, and fixes with corrected CSV export
   networth-view.js       Balance sheet tree, mix, milestones
 
   ── Domain logic (no DOM) ──
   payments.js            Recurrence → dues, status, summaries
   portfolio.js           Trade replay into FIFO lots, splits, XIRR, positions, reconcile
-  corporate-actions.js   Mergers/demergers/bonuses Yahoo lacks
+  corporate-actions.js   Corporate actions the market data lacks
   ratings.js             Holdings groupings (asset, index, sector, cap…) and stock ratings
   milestones.js          Time-to-target projections (shared by Portfolio and Net worth)
   epf.js / nps.js / ppf.js / lic.js / loan.js / bank.js / yahoo.js   Statement parsers + summaries + clean*()
@@ -168,7 +168,7 @@ Rules that hold today and should be kept:
 | `retiralStatements` | id | One record per imported statement (for checks) | ✔ |
 | `loans` | id | Loan schedule, `baseline`, `rates`, `revisions` | ✔ |
 | `bankAccounts` | id | Savings accounts: bank, last 4 digits, type, name | ✔ |
-| `yahooBuckets` | id | One Yahoo Finance portfolio CSV (`folder/name`): its lots, watch rows and comments, the file's header and rows as exported (`head`, `raw`), and the fixes you chose (`added` rows, `removed` row indexes, each with its fix id) | ✔ |
+| `yahooBuckets` | id | One portfolio tracker CSV (`folder/name`): its lots, watch rows and comments, the file's header and rows as exported (`head`, `raw`), and the fixes you chose (`added` rows, `removed` row indexes, each with its fix id) | ✔ |
 | `bankStatements` | id | One per statement (`accountId:from:to`): opening, closing, totals, end-of-day balances and interest credits, never narrations | ✔ |
 | `importLog` | id | Data import timeline (capped at 2,000) | ✔ |
 | `market` | symbol | Latest quotes and metadata. Key prefixes: `IX:` indices, `IX:live:` the markets strip, `IX:members` index lists, `US:`, `CR:`, `FX:` | ✘ (public) |
@@ -287,16 +287,12 @@ flowchart LR
 
 | Source | Reader → parser | Lands in |
 |---|---|---|
-| Broker tradebooks / holdings (Zerodha, HDFC, Vested, Aionion, Zebpay…) | `xlsx.js` → `portfolio-import.js` (+ `tickers.js` for name-only files) | `trades`, `brokerHoldings` |
-| Zerodha Tax P&L (F&O sheet, Tradewise Exits), F&O tradebook and F&O P&L statement | `portfolio-import.js` → `fno.js` | `fnoTrades`, `fnoStatements` |
-| EPF passbook PDF | `pdf-text.js` → `epf.parsePassbook` | `retiralAccounts/Entries/Statements` |
-| NPS transaction CSV | `xlsx.parseCsv` → `nps.parseStatement` | same |
-| PPF statement `.xlsx`/`.xls` | `xlsx.js` → `ppf.parsePpfStatement` | same |
-| LIC premium receipts PDF | `pdf-text.js` → `lic.parseReceipts` | same |
-| Yahoo Finance portfolio CSVs (a folder of them) | `xlsx.parseCsv` → `yahoo.parseYahooFile`, checked by `yahoo.reconcileBuckets` against `bucketSources()`; `yahoo.proposeFixes` suggests corrections and `yahoo.toYahooCsv` writes a corrected file in Yahoo's format | `yahooBuckets` |
-| Bank statement (HDFC `.xls`, or a PDF such as IDFC FIRST) | `xlsx.js` or `pdf-text.js` → `bank.parseBankStatement` | `bankAccounts`, `bankStatements` |
-| Loan amortization PDF | `pdf-text.js` → `loan.parseSchedule` | `loans` |
-| Loan repayment schedule `.xlsx` (rate change) | `xlsx.js` → `loan.parseRevision` → `applyRevision` | `loans` (`revisions`, `rates`, projected EMIs) |
+| Broker trade and holdings files | `xlsx.js` → `portfolio-import.js` (+ `tickers.js` for name-only files) | `trades`, `brokerHoldings` |
+| F&O reports and statements | `portfolio-import.js` → `fno.js` | `fnoTrades`, `fnoStatements` |
+| Retirement and policy statements | `pdf-text.js` or `xlsx.js` → `epf` / `nps` / `ppf` / `lic` parsers | `retiralAccounts/Entries/Statements` |
+| Portfolio tracker CSVs (a folder of them) | `xlsx.parseCsv` → `yahoo.parseYahooFile`, checked by `yahoo.reconcileBuckets` against `bucketSources()`; `yahoo.proposeFixes` suggests corrections and `yahoo.toYahooCsv` writes a corrected file in the tracker's format | `yahooBuckets` |
+| Bank statements | `xlsx.js` or `pdf-text.js` → `bank.parseBankStatement` | `bankAccounts`, `bankStatements` |
+| Loan schedules, and revised schedules after a rate change | `pdf-text.js` or `xlsx.js` → `loan.parseSchedule` / `loan.parseRevision` → `applyRevision` | `loans` |
 | App backup JSON | `JSON.parse` → `importData` (merge or replace) | every backed-up store |
 | Public-data zip | `public-data.unzipFiles` → `applyPublicFiles` | `market`, `priceMonths` |
 
@@ -309,15 +305,7 @@ flowchart LR
 
 ### 6.2 Public market data (`market.js`)
 
-Only symbols and names are sent out. Each source was chosen because it answers a request made directly from a web page.
-
-| Source | Used for |
-|---|---|
-| TradingView scanner (india / america / crypto) | Quotes, fundamentals and `Perf.*` returns for stocks, ETFs and most indices |
-| Yahoo Finance, through the `r.jina.ai` relay (AllOrigins as backup) | Charts and month-end history, split events, Nifty Midcap 150 |
-| NSE archives, through the relay | Daily index closes and the member lists for Nifty 50, Next 50 and Midcap 150 |
-| MFapi.in (AMFI) | Mutual fund NAVs and codes |
-| CoinGecko | Crypto in INR (the exchanges' INR pairs are stale) |
+Only symbols and names are sent out, to public sources that answer requests made directly from a web page (some through a relay). They provide quotes and fundamentals, price history and corporate actions, index closes and members, fund NAVs and crypto prices. The app's Disclosure page lists each source and the figures it feeds.
 
 **Freshness rules:**
 
@@ -368,7 +356,7 @@ Each fetch is recorded in the import log as a `public` entry.
 | Dues computed, not stored | A payment plan is the single source of truth. Only paid dues are stored as records. | Summaries are recomputed on every render, which is cheap at personal scale. |
 | FIFO replay instead of storing positions | Matches how Indian brokers and tax rules match sells to buys. Splits and demergers stay correct after the fact. | Every holding is replayed when trades change. `portfolioChanged()` clears the cached results. |
 | Public data kept out of backups | Backups stay small and personal. Market data can be fetched again. | After a restore on a new device, the first view needs a refresh, or a public-data zip. |
-| Relay for Yahoo and NSE | Those sites block requests from web pages. | The app depends on a free relay. AllOrigins is the fallback, and sources are disclosed in the app. |
+| A relay for some public sources | Some sites block requests from web pages. | The app depends on a free relay, with a fallback, and sources are disclosed in the app. |
 | Last 4 digits only | Limits the harm if a backup leaks. | Statements for the same account are matched by the last 4 digits plus the provider. |
 
 ---
