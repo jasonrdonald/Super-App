@@ -8,7 +8,8 @@ import * as db from './db.js';
 import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { logImport } from './import-log.js';
-import { parseYahooCsv, reconcileBuckets, bucketHoldings } from './yahoo.js';
+import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows } from './yahoo.js';
+import { zipFiles } from './public-data.js';
 
 const HOME = '#/s/portfolio/buckets';
 const MASK = '••••••';
@@ -102,8 +103,13 @@ export function bucketsView(r, kit) {
         const path = (file.webkitRelativePath || '').split('/');
         const folder = path.length > 1 ? path[path.length - 2] : '';
         const name = file.name.replace(/\.csv$/i, '');
-        const rows = parseYahooCsv(await file.text());
-        const rec = { id: `${folder}/${name}`, folder, name, rows, loadedAt: Date.now() };
+        const { head, raw, rows } = parseYahooFile(await file.text());
+        const id = `${folder}/${name}`;
+        // The same file loaded again keeps the fixes you chose; a changed file, such as
+        // one exported from Yahoo after you imported the fixes, starts afresh.
+        const old = A.S.yahooBuckets.find(b => b.id === id);
+        const same = old && JSON.stringify(old.rows.map(r => [r.symbol, r.date, r.qty, r.side])) === JSON.stringify(rows.map(r => [r.symbol, r.date, r.qty, r.side]));
+        const rec = { id, folder, name, head, raw, rows, added: same ? old.added ?? [] : [], removed: same ? old.removed ?? [] : [], loadedAt: Date.now() };
         A.S.yahooBuckets = [...A.S.yahooBuckets.filter(b => b.id !== rec.id), rec];
         await db.put('yahooBuckets', rec);
         saved.push(rec);
@@ -139,7 +145,7 @@ export function bucketsView(r, kit) {
   };
 
   /* ---------- one bucket ---------- */
-  const bucket = tab && tab !== '~recon' ? buckets.find(b => b.id === tab) : null;
+  const bucket = tab && !tab.startsWith('~') ? buckets.find(b => b.id === tab) : null;
   if (bucket) {
     const t = totals(bucket);
     const list = holdingsOf.get(bucket.id);
@@ -147,6 +153,7 @@ export function bucketsView(r, kit) {
     const closed = list.filter(h => Math.abs(h.qty) <= EPS);
     const issues = issuesIn(bucket);
     const watch = bucket.rows.filter(x => x.side === 'watch').length;
+    const edits = (bucket.added?.length ?? 0) + (bucket.removed?.length ?? 0);
     const row = h => {
       const cur = curOf(h.rec);
       const adjusted = Math.abs(h.adj - h.qty) > EPS;
@@ -164,6 +171,7 @@ export function bucketsView(r, kit) {
           ${kit.stat('Gain', money(t.gain, t.cur), pct(t.gainPct), tone(t.gain))}
           ${kit.stat('To check', String(issues.length), issues.length ? 'Tickers that don\'t match your brokers' : 'Everything matches')}
         </div>
+        ${edits ? `<div class="btn-row"><span class="muted small">Includes your fixes: ${[bucket.added?.length && `${A.plural(bucket.added.length, 'row')} added`, bucket.removed?.length && `${A.plural(bucket.removed.length, 'row')} removed`].filter(Boolean).join(', ')}.</span><button class="btn sm" data-act="pf-yb-export-one" data-id="${A.esc(bucket.id)}">${icon('download')}<span>Download corrected CSV</span></button><a class="btn sm" href="${HOME}/~fix">${icon('check')}<span>Fix Yahoo</span></a></div>` : ''}
         <section class="panel"><h2>Holdings</h2>
           <div class="holdings-wrap"><table class="holdings pf-summary yb-table">
             <thead><tr><th>Ticker</th><th class="num">Qty in Yahoo</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">As Yahoo shows</th><th class="num">Should show</th><th class="num">Value</th><th class="num">Gain</th><th>Brokers</th></tr></thead>
@@ -173,6 +181,58 @@ export function bucketsView(r, kit) {
         </section>
         ${issues.length ? `<section class="panel"><h2>To fix in Yahoo</h2><ul class="yb-issues">${issues.map(h => `<li><div><b>${A.esc(h.symbol)}</b> ${badge(h.rec)} ${A.esc(describe(h.rec))}</div>${lotLines(h.rec)}</li>`).join('')}</ul></section>` : ''}
         ${closed.length ? `<section class="panel"><details class="pf-details"><summary>Closed in this bucket · ${closed.length}</summary><p class="muted small">${closed.map(h => A.esc(h.symbol)).join(', ')}</p></details></section>` : ''}
+      </div></div>`;
+    return bind();
+  }
+
+  /* ---------- fixes to send back to Yahoo ---------- */
+  if (tab === '~fix') {
+    const fixes = proposeFixes(buckets, recon);
+    const auto = fixes.filter(f => f.auto);
+    const review = fixes.filter(f => !f.auto);
+    const changed = buckets.filter(b => b.added?.length || b.removed?.length);
+    const noFile = changed.filter(b => !b.raw && !b.created);
+    const nameOf = id => { const b = buckets.find(x => x.id === id); return b ? `${b.folder ? `${b.folder} › ` : ''}${b.name}` : 'no bucket'; };
+    const where = f => [...new Set(f.changes.map(c => c.bucket))].map(nameOf).join(', ');
+    const rowsText = f => { const a = f.changes.filter(c => c.add).length, r = f.changes.filter(c => c.remove != null).length; return [a && `+${a}`, r && `−${r}`].filter(Boolean).join(' '); };
+    const pick = f => `<select class="yb-pick" data-fix="${A.esc(f.id)}" aria-label="Bucket for ${A.esc(f.symbol)}">${buckets.map(b => `<option value="${A.esc(b.id)}"${b.id === f.changes[0]?.bucket ? ' selected' : ''}>${A.esc(nameOf(b.id))}</option>`).join('')}</select>`;
+    const KINDS = [['buy', 'Buys missing from Yahoo', 'Older buys, and shares that came from a transfer, merger or demerger. Pick the bucket, then add.'], ['sell', 'Sales missing from Yahoo', 'Recorded in the bucket that held the most of the ticker then.'], ['missing', 'Held at your brokers, in no bucket', 'Adds the open lots as your brokers have them.'], ['rename', 'Renamed or merged tickers', 'Swaps the old ticker\'s lots for the new one\'s, keeping dates, cost and your comments.'], ['remove', 'In Yahoo, not at your brokers', 'Only remove what you are sure you no longer hold: these may be held somewhere not loaded here.']];
+    const fixRow = f => `<tr><th scope="row"><span class="yb-sym">${A.esc(f.symbol)}</span>${f.name ? `<span class="muted small yb-name">${A.esc(f.name)}</span>` : ''}</th>
+      <td>${A.esc(f.text)}</td><td>${f.choose ? pick(f) : A.esc(where(f))}</td><td class="num">${rowsText(f)}</td>
+      <td><button class="btn sm" data-act="pf-yb-apply" data-id="${A.esc(f.id)}">${icon('plus')}<span>Apply</span></button></td></tr>`;
+    const table = (list, last = 'Bucket') => `<div class="holdings-wrap"><table class="holdings lots yb-recon yb-fix"><thead><tr><th>Ticker</th><th>Fix</th><th>${last}</th><th class="num">Rows</th><th></th></tr></thead><tbody>${list.map(fixRow).join('')}</tbody></table></div>`;
+    const appliedGroups = changed.map(b => {
+      const byFix = new Map();
+      for (const x of [...(b.added ?? []), ...(b.removed ?? [])]) {
+        const g = byFix.get(x.fix) ?? { fix: x.fix, note: x.note, ticker: x.ticker, auto: x.auto, add: 0, remove: 0 };
+        if (x.i != null && x.symbol == null) g.remove++; else g.add++;
+        byFix.set(x.fix, g);
+      }
+      return `<li><div class="yb-fix-head"><b>${A.esc(nameOf(b.id))}</b> <span class="muted small">${[b.added?.length && `${A.plural(b.added.length, 'row')} added`, b.removed?.length && `${A.plural(b.removed.length, 'row')} removed`].filter(Boolean).join(', ')}</span>
+        ${b.raw || b.created ? `<button class="btn sm" data-act="pf-yb-export-one" data-id="${A.esc(b.id)}">${icon('download')}<span>CSV</span></button>` : '<span class="yb-badge yb-warn">Load the folder again to export</span>'}</div>
+        <ul class="yb-lots">${[...byFix.values()].map(g => `<li><b>${A.esc(g.ticker)}</b> ${A.esc(g.note)} <span class="muted small">${[g.add && `+${g.add}`, g.remove && `−${g.remove}`].filter(Boolean).join(' ')}${g.auto ? ' · automatic' : ''}</span> <button class="linkish" data-act="pf-yb-undo" data-id="${A.esc(g.fix)}">Undo</button></li>`).join('')}</ul></li>`;
+    }).join('');
+    const okNow = recon.filter(x => x.status === 'ok' || x.status === 'closed').length;
+    A.view.innerHTML = `${kit.hero('Fix Yahoo', 'Corrections to import back into Yahoo Finance', HOME)}
+      <div class="scroll"><div class="pay-page pf-page">
+        <div class="stats four">
+          ${kit.stat('Automatic', String(auto.length), auto.length ? 'Splits, bonuses, recent buys, sold tickers closing at zero' : 'None left to apply')}
+          ${kit.stat('Need your review', String(review.length), 'Older trades, sales, renames, removals')}
+          ${kit.stat('Applied', String(changed.reduce((n, b) => n + (b.added?.length ?? 0) + (b.removed?.length ?? 0), 0)), `Row changes in ${A.plural(changed.length, 'bucket')}`)}
+          ${kit.stat('Matching your brokers', `${okNow} <small class="muted">of ${recon.length}</small>`, 'Tickers, with your fixes in')}
+        </div>
+        <div class="btn-row">
+          ${auto.length ? `<button class="btn sm primary" data-act="pf-yb-auto">${icon('check')}<span>Apply all ${auto.length} automatic fixes</span></button>` : ''}
+          ${changed.length ? `<button class="btn sm${auto.length ? '' : ' primary'}" data-act="pf-yb-export"${changed.length === noFile.length ? ' disabled' : ''}>${icon('download')}<span>Download ${A.plural(changed.length - noFile.length, 'corrected CSV')}</span></button><button class="btn sm" data-act="pf-yb-undo-all">${icon('restore')}<span>Undo all</span></button>` : ''}
+        </div>
+        ${noFile.length ? `<p class="muted small chart-note">${A.plural(noFile.length, 'bucket')} was loaded before files were kept whole. Load the folder again to export ${noFile.length === 1 ? 'it' : 'them'}; your fixes stay.</p>` : ''}
+        ${auto.length ? `<section class="panel"><h2>Automatic fixes · ${auto.length}</h2><p class="muted small chart-note">Splits and bonuses your brokers bear out go in as a row of the extra shares at no cost on the day, in each bucket that held the ticker then, so the quantity is right and the cost stays as you paid. Buys from the last year that Yahoo is missing go into the bucket whose lots span that date. A ticker sold in full whose missing trades bring Yahoo exactly to zero, such as a bucket of sold funds kept for their gains, gets them all, in its own bucket. Each row's comment says SuperApp added it.</p>${table(auto)}</section>` : ''}
+        ${KINDS.map(([k, title, help]) => { const list = review.filter(f => f.kind === k); return list.length ? `<section class="panel"><h2>${title} · ${list.length}</h2><p class="muted small chart-note">${help}</p>${table(list)}</section>` : ''; }).join('')}
+        ${changed.length ? `<section class="panel"><h2>Applied · ${A.plural(changed.length, 'bucket')}</h2><ul class="yb-issues">${appliedGroups}</ul></section>` : ''}
+        <section class="panel"><h2>Putting them into Yahoo</h2><ol class="muted small yb-steps">
+          <li>Download the corrected CSVs. Each is the file Yahoo exported, every row and column as it was, with the rows you removed left out and the new rows added at the end.</li>
+          <li>In Yahoo Finance, open My Portfolios and use Import to load a corrected file. Yahoo imports a file as a new portfolio, so check it against this app's bucket page, then delete the old portfolio and give the new one its name.</li>
+          <li>Export the portfolios from Yahoo again and load the folder here. The fixed tickers then show as matching.</li></ol></section>
       </div></div>`;
     return bind();
   }
@@ -220,7 +280,7 @@ export function bucketsView(r, kit) {
   const folders = [...new Set(buckets.map(b => b.folder))];
   A.view.innerHTML = `${kit.hero('Yahoo buckets', `${A.plural(buckets.length, 'portfolio')} from Yahoo Finance`, '#/s/portfolio')}
     <div class="scroll"><div class="pay-page pf-page">
-      <div class="btn-row">${loadButtons}<a class="btn sm" href="${HOME}/~recon">${icon('check')}<span>Reconciliation</span></a><button class="btn sm" data-act="pf-yb-clear">${icon('trash')}<span>Remove all</span></button></div>
+      <div class="btn-row">${loadButtons}<a class="btn sm" href="${HOME}/~recon">${icon('check')}<span>Reconciliation</span></a><a class="btn sm primary" href="${HOME}/~fix">${icon('edit')}<span>Fix Yahoo</span></a><button class="btn sm" data-act="pf-yb-clear">${icon('trash')}<span>Remove all</span></button></div>
       <div class="stats five">
         ${kit.stat('As Yahoo shows', money(inr('shown')), 'Open lots at today\'s price, US at today\'s rate')}
         ${kit.stat('Corrected value', money(inr('value')), Math.abs(inr('value') - inr('shown')) > 1 ? `${money(inr('value') - inr('shown'))} from splits and bonuses` : 'No splits or bonuses missing')}
@@ -240,11 +300,61 @@ export function bucketsView(r, kit) {
   bind();
 }
 
-export async function bucketsAction(b, A) {
-  if (b.dataset.act !== 'pf-yb-clear') return;
-  if (!(await A.confirmDlg('Remove all Yahoo buckets?', 'The portfolios you loaded from Yahoo are removed from this device. Your broker data stays. You can load the CSVs again later.', 'Remove'))) return;
-  await db.clear('yahooBuckets');
-  A.S.yahooBuckets = [];
-  A.markDirty();
-  A.refresh();
+export async function bucketsAction(b, A, sources) {
+  const act = b.dataset.act;
+  const all = () => A.S.yahooBuckets;
+  const save = async list => { for (const x of new Set(list)) await db.put('yahooBuckets', x); A.markDirty(); A.refresh(); };
+  const fixesNow = () => proposeFixes(all(), reconcileBuckets(all(), sources()));
+  const stamp = new Date().toLocaleDateString('en-CA');
+  const fileOf = x => ({ path: `${x.folder ? `${x.folder}/` : ''}${x.name}.csv`, text: toYahooCsv(x) });
+  switch (act) {
+    case 'pf-yb-clear': {
+      if (!(await A.confirmDlg('Remove all Yahoo buckets?', 'The portfolios you loaded from Yahoo are removed from this device, with any fixes you chose. Your broker data stays. You can load the CSVs again later.', 'Remove'))) return;
+      await db.clear('yahooBuckets');
+      A.S.yahooBuckets = [];
+      A.markDirty();
+      return A.refresh();
+    }
+    case 'pf-yb-auto': {
+      // A fix can bring others to light, such as a buy once a split is in, so this
+      // goes round until no automatic fix is left.
+      const touched = [];
+      let n = 0;
+      for (let pass = 0; pass < 4; pass++) {
+        const auto = fixesNow().filter(f => f.auto);
+        if (!auto.length) break;
+        for (const f of auto) { touched.push(...applyFix(all(), f)); n++; }
+      }
+      A.toast(`Applied ${n} automatic fix${n === 1 ? "" : "es"}`);
+      return save(touched);
+    }
+    case 'pf-yb-apply': {
+      const f = fixesNow().find(x => x.id === b.dataset.id);
+      if (!f) return A.refresh();
+      const sel = [...A.view.querySelectorAll('select.yb-pick')].find(s => s.dataset.fix === f.id);
+      A.toast(`${f.symbol}: fix applied`);
+      return save(applyFix(all(), f, sel?.value));
+    }
+    case 'pf-yb-undo': return save(undoFix(all(), b.dataset.id));
+    case 'pf-yb-undo-all': {
+      if (!(await A.confirmDlg('Undo all fixes?', 'Every row added or removed here is taken back, leaving the buckets as Yahoo exported them.', 'Undo all'))) return;
+      const list = all().filter(x => x.added?.length || x.removed?.length);
+      list.forEach(x => { x.added = []; x.removed = []; });
+      return save(list);
+    }
+    case 'pf-yb-export-one': {
+      const x = all().find(y => y.id === b.dataset.id);
+      if (!x?.raw && !x?.created) return A.toast('Load the folder again to export this bucket');
+      return A.downloadFile(new File([toYahooCsv(x)], `${x.name}.csv`, { type: 'text/csv' }));
+    }
+    case 'pf-yb-export': {
+      const list = all().filter(x => (x.added?.length || x.removed?.length) && (x.raw || x.created));
+      if (!list.length) return A.toast('No corrected buckets to export');
+      if (list.length === 1) return A.downloadFile(new File([toYahooCsv(list[0])], `${list[0].name}.csv`, { type: 'text/csv' }));
+      const root = `Yahoo corrected ${stamp}`;
+      A.downloadFile(new File([zipFiles(list.map(fileOf), root)], `${root}.zip`, { type: 'application/zip' }));
+      return A.toast(`Saved ${A.plural(list.length, 'corrected CSV')} as a zip, in their folders`);
+    }
+    default:
+  }
 }

@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.52.0**.
+Version described: **1.53.0**.
 
 ---
 
@@ -87,7 +87,7 @@ js/
   retirals-view.js       Retirals dashboard + EPF / NPS / PPF / LIC pages
   loans-view.js          Loans list, loan page, charts, revisions
   banks-view.js          Bank accounts: balances, interest income report, account pages
-  buckets-view.js        Portfolio's Yahoo buckets: each Yahoo portfolio, and its reconciliation
+  buckets-view.js        Portfolio's Yahoo buckets: each Yahoo portfolio, its reconciliation, and Fix Yahoo with corrected CSV export
   networth-view.js       Balance sheet tree, mix, milestones
 
   ── Domain logic (no DOM) ──
@@ -168,7 +168,7 @@ Rules that hold today and should be kept:
 | `retiralStatements` | id | One record per imported statement (for checks) | ✔ |
 | `loans` | id | Loan schedule, `baseline`, `rates`, `revisions` | ✔ |
 | `bankAccounts` | id | Savings accounts: bank, last 4 digits, type, name | ✔ |
-| `yahooBuckets` | id | One Yahoo Finance portfolio CSV (`folder/name`): its lots, watch rows and comments | ✔ |
+| `yahooBuckets` | id | One Yahoo Finance portfolio CSV (`folder/name`): its lots, watch rows and comments, the file's header and rows as exported (`head`, `raw`), and the fixes you chose (`added` rows, `removed` row indexes, each with its fix id) | ✔ |
 | `bankStatements` | id | One per statement (`accountId:from:to`): opening, closing, totals, end-of-day balances and interest credits, never narrations | ✔ |
 | `importLog` | id | Data import timeline (capped at 2,000) | ✔ |
 | `market` | symbol | Latest quotes and metadata. Key prefixes: `IX:` indices, `IX:live:` the markets strip, `IX:members` index lists, `US:`, `CR:`, `FX:` | ✘ (public) |
@@ -217,7 +217,7 @@ The app uses hash routing (`#/…`). `parseRoute()` in `app.js` turns the hash i
 | `#/nb/<id>`, `#/nb/<id>/archive`, `#/nb/<id>/m/YYYY-MM` | Notebook list, archive, month |
 | `#/note/<id>` | Note editor / preview |
 | `#/s/payments/<page>/<id?>` | Payments |
-| `#/s/portfolio[/add\|reports\|analysis\|transfers\|consolidated\|buckets[/<id>\|~recon]\|data\|imports\|disclosure]` | Portfolio pages |
+| `#/s/portfolio[/add\|reports\|analysis\|transfers\|consolidated\|buckets[/<id>\|~recon\|~fix]\|data\|imports\|disclosure]` | Portfolio pages |
 | `#/s/portfolio/a/<acct>[/<page>]`, `…/a/<acct>/h/<symbol>` | Broker page, trades, reconcile, stock |
 | `#/s/retirals[/t/<type>\|/a/<id>[/edit]\|/lic]` | Retirals dashboard, kind page, account, LIC form |
 | `#/s/loans[/l/<id>]` | Loans |
@@ -293,7 +293,7 @@ flowchart LR
 | NPS transaction CSV | `xlsx.parseCsv` → `nps.parseStatement` | same |
 | PPF statement `.xlsx`/`.xls` | `xlsx.js` → `ppf.parsePpfStatement` | same |
 | LIC premium receipts PDF | `pdf-text.js` → `lic.parseReceipts` | same |
-| Yahoo Finance portfolio CSVs (a folder of them) | `xlsx.parseCsv` → `yahoo.parseYahooCsv`, checked by `yahoo.reconcileBuckets` against `bucketSources()` | `yahooBuckets` |
+| Yahoo Finance portfolio CSVs (a folder of them) | `xlsx.parseCsv` → `yahoo.parseYahooFile`, checked by `yahoo.reconcileBuckets` against `bucketSources()`; `yahoo.proposeFixes` suggests corrections and `yahoo.toYahooCsv` writes a corrected file in Yahoo's format | `yahooBuckets` |
 | Bank statement (HDFC `.xls`, or a PDF such as IDFC FIRST) | `xlsx.js` or `pdf-text.js` → `bank.parseBankStatement` | `bankAccounts`, `bankStatements` |
 | Loan amortization PDF | `pdf-text.js` → `loan.parseSchedule` | `loans` |
 | Loan repayment schedule `.xlsx` (rate change) | `xlsx.js` → `loan.parseRevision` → `applyRevision` | `loans` (`revisions`, `rates`, projected EMIs) |

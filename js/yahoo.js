@@ -17,25 +17,55 @@ const cleanComment = s => String(s ?? '').replace(/&#92;n|\\n/g, ' · ').replace
 
 // A file's rows: a dated row is a lot, bought or sold (Yahoo's SHORT is used for
 // sales too); a row with no trade date only watches the ticker.
-export function parseYahooCsv(text) {
-  const [head, ...body] = parseCsv(text);
+// `i` is each row's place in the file, so an export can keep every original row as
+// it was and drop only the ones you chose to remove.
+export function parseYahooFile(text) {
+  const [head, ...body] = parseCsv(text.replace(/^﻿/, ''));
   const col = name => head?.findIndex(h => h.trim().toLowerCase() === name);
   const c = { symbol: col('symbol'), price: col('current price'), date: col('trade date'), buy: col('purchase price'), qty: col('quantity'), comment: col('comment'), type: col('transaction type') };
   if (c.symbol < 0 || c.date < 0 || c.qty < 0) throw new Error('it isn\'t a Yahoo Finance portfolio export, with Symbol, Trade Date and Quantity columns');
   const rows = [];
-  for (const r of body) {
+  body.forEach((r, i) => {
     const symbol = String(r[c.symbol] ?? '').trim();
-    if (!symbol) continue;
+    if (!symbol) return;
     const date = isoOf(r[c.date]);
     const qty = num(r[c.qty]);
     const type = String(r[c.type] ?? '').trim().toUpperCase();
     rows.push({
-      symbol, date, qty: date && qty ? Math.abs(qty) : 0, price: num(r[c.buy]) ?? 0,
+      i, symbol, date, qty: date && qty ? Math.abs(qty) : 0, price: num(r[c.buy]) ?? 0,
       side: !date || !qty ? 'watch' : type === 'SELL' || type === 'SHORT' ? 'sell' : 'buy',
       quote: num(r[c.price]), comment: cleanComment(r[c.comment]),
     });
-  }
-  return rows;
+  });
+  return { head, raw: body.filter(r => r.length > 1 || r[0]), rows };
+}
+export const parseYahooCsv = text => parseYahooFile(text).rows;
+
+// A bucket as Yahoo will have it once your changes are in: its own rows less the
+// ones removed, plus the rows added.
+export const effectiveRows = b => [...b.rows.filter(r => !(b.removed ?? []).some(x => x.i === r.i)), ...(b.added ?? [])];
+
+// The file to import back into Yahoo: the header and every original row exactly as
+// exported, less those removed, then the added rows in the same columns. Yahoo
+// writes plain LF lines and quotes only fields that need it.
+export function toYahooCsv(b) {
+  const head = b.head ?? ['Symbol', 'Current Price', 'Date', 'Time', 'Change', 'Open', 'High', 'Low', 'Volume', 'Trade Date', 'Purchase Price', 'Quantity', 'Commission', 'High Limit', 'Low Limit', 'Comment', 'Transaction Type'];
+  const col = name => head.findIndex(h => h.trim().toLowerCase() === name);
+  const cell = v => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const line = cells => cells.map(c => cell(String(c ?? ''))).join(',');
+  const gone = new Set((b.removed ?? []).map(x => x.i));
+  const number = v => (Number.isInteger(v) ? v.toFixed(1) : String(Number(v.toFixed(8))));
+  const made = (b.added ?? []).map(r => {
+    const c = head.map(() => '');
+    c[col('symbol')] = r.symbol;
+    c[col('trade date')] = r.date.replace(/-/g, '');
+    c[col('purchase price')] = number(r.price);
+    c[col('quantity')] = number(r.qty);
+    if (col('comment') >= 0) c[col('comment')] = r.comment;
+    if (col('transaction type') >= 0) c[col('transaction type')] = r.side === 'sell' ? 'SELL' : 'BUY';
+    return c;
+  });
+  return [head, ...(b.raw ?? []).filter((_, i) => !gone.has(i)), ...made].map(line).join('\n');
 }
 
 // Where a Yahoo ticker trades, and the symbol the app knows it by.
@@ -50,8 +80,24 @@ export function yahooKey(symbol) {
 }
 export const keyOf = k => `${k.market}:${k.symbol}`;
 
+// Indian tickers the exchange renamed, which Yahoo keeps under the old name.
+const RENAMED = { 'MCDOWELL-N': 'UNITDSPR', KOTAKNIFTY: 'NIFTY1' };
+
+// The ticker a Yahoo row's shares trade under now: a known rename, or one your
+// comment gives, such as "ticker changed to UNITDSPR".
+export function renamedTo(row) {
+  const k = yahooKey(row.symbol);
+  if (k.market !== 'IN') return null;
+  const base = row.symbol.replace(/\.(NS|BO)$/i, '').toUpperCase();
+  const said = String(row.comment ?? '').match(/(?:ticker|symbol)\s+(?:changed|renamed)\s+to\s+([A-Za-z0-9&-]+)/i)?.[1]?.toUpperCase();
+  const to = RENAMED[base] ?? said;
+  return to && to !== base && baseSymbol(to) !== k.symbol ? baseSymbol(to) : null;
+}
+
 // Splits and bonuses after a date multiply the shares Yahoo still shows as bought.
 const factorAfter = (actions, date) => actions.filter(a => a.date > date).reduce((n, a) => n * a.ratio, 1);
+// The splits a bucket hasn't had entered yet.
+const pendingIn = (actions, bucket) => actions.filter(a => !a.doneIn?.includes(bucket));
 
 const near = (a, b, days = 3) => Math.abs(Date.parse(a) - Date.parse(b)) <= days * 864e5;
 const sameQty = (a, b) => Math.abs(a - b) <= Math.max(0.011, Math.abs(b) * 0.002);
@@ -114,8 +160,9 @@ export function reconcileBuckets(buckets, sources) {
       const line = src.lines.find(l => l.symbol === p.symbol);
       const market = src.market === 'IN' && line?.mutualFund ? 'MF' : src.market;
       const key = `${market}:${p.symbol}`;
-      const e = app.get(key) ?? { key, market, symbol: p.symbol, name: line?.name || '', held: 0, value: 0, price: null, buys: [], sells: [], brokers: new Set(), heldAt: new Set(), actions: [], rate: src.rate ?? 1 };
+      const e = app.get(key) ?? { key, market, symbol: p.symbol, name: line?.name || '', held: 0, value: 0, price: null, buys: [], sells: [], openLots: [], brokers: new Set(), heldAt: new Set(), actions: [], rate: src.rate ?? 1 };
       const held = p.lots.reduce((n, l) => n + l.qty, 0);
+      for (const l of p.lots) if (l.qty > EPS) e.openLots.push({ date: l.date, qty: l.qty, price: l.price, broker: src.account.name });
       e.held += held;
       if (held > EPS) e.heldAt.add(src.account.name);
       e.value += (line?.value ?? 0) * (src.rate ?? 1);
@@ -132,7 +179,21 @@ export function reconcileBuckets(buckets, sources) {
         else if (ev.kind === 'sell') add(e.sells, ev, day);
         else if (ev.kind === 'allot') add(ev.qty > 0 ? e.buys : e.sells, ev, Math.abs(ev.qty), ev.qty < 0 ? 'out' : /^Broker transfer/.test(ev.source ?? '') ? 'transfer' : '');
         else if (ev.kind === 'adjust') add(ev.qty > 0 ? e.buys : e.sells, ev, Math.abs(ev.qty), 'adjust');
-        else if (['merger', 'rename', 'demerger'].includes(ev.kind) && ev.from) add(e.buys, ev, ev.qty, ev.kind);
+        else if (['merger', 'rename'].includes(ev.kind) && ev.from && ev.qty > 0) {
+          // A rename or merger moves the old ticker's shares across: Yahoo has them as
+          // the buys you made under the old ticker, so those are carried over, at the
+          // exchange ratio, rather than counted as new shares on the day.
+          const old = src.positions.find(q => q.symbol === ev.from);
+          const before = (old?.events ?? []).filter(x => x.date <= ev.date && ['buy', 'sell'].includes(x.kind));
+          const net = before.reduce((n, x) => n + (x.kind === 'sell' ? -1 : 1) * (x.qty - (x.intraday || 0)), 0);
+          if (net > EPS) {
+            const k = ev.qty / net;
+            for (const x of before) {
+              const q = (x.qty - (x.intraday || 0)) * k;
+              if (q > EPS) (x.kind === 'buy' ? e.buys : e.sells).push({ date: x.date, qty: q, price: (x.price ?? 0) / k, broker: src.account.name, how: '' });
+            }
+          } else add(e.buys, ev, ev.qty, ev.kind);
+        } else if (ev.kind === 'demerger' && ev.from) add(e.buys, ev, ev.qty, ev.kind);
       }
       app.set(key, e);
     }
@@ -141,7 +202,7 @@ export function reconcileBuckets(buckets, sources) {
       const market = src.market;
       const key = `${market}:${a.symbol}`;
       const list = (app.get(`actions:${key}`) ?? []);
-      if (!list.some(x => x.date === a.date && x.ratio === a.num / a.den)) list.push({ date: a.date, ratio: a.num / a.den, type: a.type, note: a.note ?? '' });
+      if (!list.some(x => x.date === a.date && x.ratio === a.num / a.den)) list.push({ date: a.date, ratio: a.num / a.den, num: a.num, den: a.den, type: a.type, note: a.note ?? '' });
       app.set(`actions:${key}`, list);
     }
   }
@@ -151,12 +212,16 @@ export function reconcileBuckets(buckets, sources) {
   // Yahoo's lots by ticker, each with its bucket.
   const yahoo = new Map();
   for (const b of buckets) {
-    for (const r of b.rows) {
-      const k = yahooKey(r.symbol);
-      if (k.market === 'FX') continue;
+    for (const r of effectiveRows(b)) {
+      const k0 = yahooKey(r.symbol);
+      if (k0.market === 'FX') continue;
+      const to = renamedTo(r);
+      const k = to ? { market: k0.market, symbol: to } : k0;
       const key = keyOf(k);
       const e = yahoo.get(key) ?? { key, ...k, yahooSymbol: r.symbol, rows: [] };
-      e.rows.push({ ...r, bucket: b.id, bucketName: b.name });
+      // The ticker to write new rows under is the current one, not a renamed one.
+      if (!to && e.renamedOnly !== false) { e.yahooSymbol = r.symbol; e.renamedOnly = false; } else if (to) e.renamedOnly ??= true;
+      e.rows.push({ ...r, bucket: b.id, bucketName: b.name, ...(to ? { renamed: to } : {}) });
       yahoo.set(key, e);
     }
   }
@@ -194,11 +259,14 @@ export function reconcileBuckets(buckets, sources) {
     const adjRow = (r, a) => r.side === 'buy' && near(r.date, a.date, 10) && (r.price === 0 || /bonus|split/i.test(r.comment));
     const all = [...(app.get(`actions:${key}`) ?? [])].sort((a, b) => a.date.localeCompare(b.date));
     const yRows = ys.flatMap(y => y.rows);
-    const recorded = all.filter(a => yRows.some(r => adjRow(r, a)));
-    const actions = all.filter(a => !recorded.includes(a));
+    // A split row you added covers the bucket it is in; other buckets holding the
+    // ticker before the date still need theirs.
+    const withDone = all.map(a => ({ ...a, doneIn: [...new Set(yRows.filter(r => adjRow(r, a)).map(r => r.bucket))] }));
+    const recorded = withDone.filter(a => a.doneIn.length);
+    const actions = withDone.filter(a => rows.some(r => r.date < a.date && !a.doneIn.includes(r.bucket)));
     const signed = r => (r.side === 'sell' ? -r.qty : r.qty);
     const yQty = rows.reduce((n, r) => n + signed(r), 0);
-    const yAdj = rows.reduce((n, r) => n + signed(r) * factorAfter(actions, r.date), 0);
+    const yAdj = rows.reduce((n, r) => n + signed(r) * factorAfter(pendingIn(actions, r.bucket), r.date), 0);
     const held = e?.held ?? 0;
     if (!rows.length && held <= EPS) continue;
     const tol = Math.max(0.011, Math.abs(held) * 0.001);
@@ -216,9 +284,30 @@ export function reconcileBuckets(buckets, sources) {
     const base = actions.length && Math.abs(yAdj - held) < Math.abs(yQty - held) ? yAdj : yQty;
     if (!status) continue;
     const adjustments = rows.filter(r => recorded.some(a => adjRow(r, a)));
+    // A lot under a renamed ticker that you already listed again under the new one.
+    const relisted = rows.filter(r => r.renamed && rows.some(x => !x.renamed && x.side === r.side && x.date === r.date && sameQty(x.qty, r.qty)));
+    // The same lot typed into two buckets, where your brokers have it fewer times.
+    // The copy kept is in the bucket whose other lots are nearest its date.
+    const duplicates = [];
+    if (e) {
+      const groups = new Map();
+      for (const r of rows) if (!r.renamed && r.date) { const g = `${r.side}|${r.date}|${r.qty}|${r.price}`; groups.set(g, [...(groups.get(g) ?? []), r]); }
+      const middle = id => { const d = rows.filter(x => x.bucket === id && x.date).map(x => Date.parse(x.date)).sort((a, b) => a - b); return d[Math.floor(d.length / 2)] ?? 0; };
+      const others = id => { const b = buckets.find(x => x.id === id); const d = effectiveRows(b).filter(x => x.date).map(x => Date.parse(x.date)).sort((a, b) => a - b); return d[Math.floor(d.length / 2)] ?? middle(id); };
+      for (const list of groups.values()) {
+        if (list.length < 2 || new Set(list.map(r => r.bucket)).size < 2) continue;
+        const r0 = list[0];
+        const atBroker = (r0.side === 'sell' ? e.sells : e.buys).filter(x => near(x.date, r0.date)).reduce((n, x) => n + x.qty, 0);
+        const keep = Math.max(1, Math.min(list.length, Math.round(atBroker / r0.qty)));
+        if (keep >= list.length) continue;
+        const sorted = [...list].sort((a, b) => Math.abs(others(a.bucket) - Date.parse(a.date)) - Math.abs(others(b.bucket) - Date.parse(b.date)));
+        duplicates.push(...sorted.slice(keep).map(r => ({ row: r, keptIn: sorted[0].bucketName })));
+      }
+    }
+    const skip = new Set([...adjustments, ...relisted, ...duplicates.map(d => d.row)]);
     const lots = e && rows.length && !['ok', 'closed', 'split'].includes(status) ? {
-      buys: matchLots(e.buys, rows.filter(r => r.side === 'buy' && !adjustments.includes(r))),
-      sells: matchLots(e.sells, rows.filter(r => r.side === 'sell')),
+      buys: matchLots(e.buys, rows.filter(r => r.side === 'buy' && !skip.has(r))),
+      sells: matchLots(e.sells, rows.filter(r => r.side === 'sell' && !skip.has(r))),
     } : null;
     // A buy and a sale of the same quantity, both missing from Yahoo and within three
     // months, were a round trip that never changed what you hold.
@@ -245,13 +334,13 @@ export function reconcileBuckets(buckets, sources) {
     const y0 = ys[0];
     out.push({
       key, market: e?.market ?? y0?.market, symbol: e?.symbol ?? y0?.symbol, name: e?.name ?? '',
-      yahooSymbols: [...new Set(ys.map(y => y.yahooSymbol))], mappedFrom: ys.filter(y => mapped.has(y.key)).map(y => y.yahooSymbol),
+      yahooSymbols: [...new Set([...ys.map(y => y.yahooSymbol), ...rows.map(r => r.symbol)])], relisted, duplicates, renamedRows: rows.filter(r => r.renamed && !relisted.includes(r)), mappedFrom: ys.filter(y => mapped.has(y.key)).map(y => y.yahooSymbol),
       buckets: [...new Set(rows.map(r => r.bucketName))], rows,
       yahooQty: yQty, yahooAdj: yAdj, held, delta: status === 'split' ? held - yQty : held - base,
       // Only where the broker bears it out: Yahoo lots you already corrected stay as typed.
       applySplits: actions.length > 0 && (status === 'split' || status === 'diff' && base === yAdj && Math.abs(yAdj - yQty) > EPS), actions: actions.filter(a => rows.some(r => r.date < a.date)), recorded, adjustments,
       move, status, lots, price: e?.price ?? rows.find(r => r.quote != null)?.quote ?? null, value: e?.value ?? 0,
-      brokers: e ? [...e.brokers] : [], heldAt: e ? [...e.heldAt] : [],
+      brokers: e ? [...e.brokers] : [], heldAt: e ? [...e.heldAt] : [], openLots: e?.openLots ?? [],
       hints: [...new Set(rows.map(r => r.comment).filter(Boolean))],
     });
   }
@@ -262,14 +351,14 @@ export function reconcileBuckets(buckets, sources) {
 // show once splits and bonuses after each lot are applied.
 export function bucketHoldings(bucket, recon) {
   const byKey = new Map();
-  for (const r of bucket.rows) {
+  for (const r of effectiveRows(bucket)) {
     if (r.side === 'watch') continue;
     const k = yahooKey(r.symbol);
     if (k.market === 'FX') continue;
     const rec = recon.find(x => x.yahooSymbols.includes(r.symbol));
     const key = rec?.key ?? keyOf(k);
     const h = byKey.get(key) ?? { key, symbol: r.symbol, rec, qty: 0, adj: 0, cost: 0, bought: 0, rows: [] };
-    const f = rec?.applySplits ? factorAfter(rec.actions, r.date) : 1;
+    const f = rec?.applySplits ? factorAfter(pendingIn(rec.actions, bucket.id), r.date) : 1;
     if (r.side === 'buy') {
       h.qty += r.qty; h.adj += r.qty * f; h.cost += r.qty * r.price; h.bought += r.qty;
     } else {
@@ -289,15 +378,219 @@ export function bucketHoldings(bucket, recon) {
   }).sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
 }
 
+/* ---------- fixes to send back to Yahoo ---------- */
+
+const DAY = 864e5;
+const isoDay = t => new Date(t).toISOString().slice(0, 10);
+const roundQty = (v, market) => (market === 'IN' ? Math.floor(v + 1e-9) : Number(v.toFixed(6)));
+
+// The ticker Yahoo would know a broker holding by, where it can be told.
+function yahooSymbolFor(rec) {
+  const current = rec.yahooSymbols?.find(s => !rec.rows?.some(r => r.symbol === s && r.renamed));
+  if (current) return current;
+  if (rec.market === 'IN') return `${rec.symbol}.NS`;
+  if (rec.market === 'US') return rec.symbol.replace(/\./g, '-');
+  if (rec.market === 'CR') return `${rec.symbol}-INR`;
+  return null; // a fund's Morningstar code can't be guessed
+}
+
+// Each bucket's market and the span of its trade dates, to place a new lot.
+function bucketInfo(buckets) {
+  return buckets.map(b => {
+    const rows = effectiveRows(b).filter(r => r.date);
+    const markets = rows.map(r => yahooKey(r.symbol).market).filter(m => m !== 'FX');
+    const count = m => markets.filter(x => x === m).length;
+    const market = ['IN', 'US', 'MF', 'CR'].sort((x, y) => count(y) - count(x))[0];
+    const dates = rows.map(r => r.date).sort();
+    return { b, market: markets.length ? market : null, from: dates[0], to: dates[dates.length - 1], symbols: new Set(rows.map(r => r.symbol)) };
+  });
+}
+
+// The bucket a new lot belongs in: one of the same market whose lots span its date,
+// preferring one that already holds the ticker and the narrowest; else the latest
+// bucket holding the ticker; else the latest bucket of that market.
+export function chooseBucket(info, rec, date) {
+  const market = rec.market === 'MF' ? 'MF' : rec.market;
+  const same = info.filter(x => x.market === market && x.from);
+  const holds = x => rec.yahooSymbols?.some(s => x.symbols.has(s));
+  const span = x => Date.parse(x.to) - Date.parse(x.from);
+  const covering = same.filter(x => Date.parse(date) >= Date.parse(x.from) - 15 * DAY && Date.parse(date) <= Date.parse(x.to) + 15 * DAY);
+  const pick = list => list.sort((a, b) => (holds(b) - holds(a)) || span(a) - span(b))[0];
+  const latest = list => list.sort((a, b) => b.to.localeCompare(a.to))[0];
+  return (pick(covering.filter(holds)) ?? latest(same.filter(holds)) ?? pick(covering) ?? latest(same) ?? latest(info.filter(x => x.from)))?.b.id ?? null;
+}
+
+const ratioWords = a => {
+  if (a.type === 'bonus') {
+    const extra = a.ratio - 1;
+    const den = [1, 2, 3, 4, 5, 10].find(d => Math.abs(extra * d - Math.round(extra * d)) < 1e-6) ?? 1;
+    return `bonus ${Math.round(extra * den)}:${den}`;
+  }
+  return a.num && a.den ? `split ${a.num}:${a.den}` : `split ×${Number(a.ratio.toFixed(4))}`;
+};
+const pretty = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+// What to change in Yahoo, ticker by ticker. Automatic fixes are the sure ones:
+// splits and bonuses your brokers bear out, as a row of the extra shares at no
+// cost on the day in each bucket holding the ticker then, and plain buys from the
+// last year that Yahoo is missing. The rest wait for your review: older or moved-in
+// buys, sales, holdings in no bucket, renamed tickers and lots no broker has.
+export function proposeFixes(buckets, recon, today = new Date().toISOString().slice(0, 10)) {
+  const info = bucketInfo(buckets);
+  const recent = isoDay(Date.parse(today) - 365 * DAY);
+  const out = [];
+  for (const rec of recon) {
+    const sym = yahooSymbolFor(rec);
+    const base = { key: rec.key, symbol: rec.symbol, name: rec.name, market: rec.market, status: rec.status };
+
+    if (rec.applySplits && rec.actions.length) {
+      const changes = [];
+      for (const b of buckets) {
+        const rows = effectiveRows(b).filter(r => r.side !== 'watch' && rec.yahooSymbols.includes(r.symbol));
+        if (!rows.length) continue;
+        const added = [];
+        for (const a of pendingIn(rec.actions, b.id)) {
+          const q = [...rows, ...added].filter(r => r.date < a.date).reduce((n, r) => n + (r.side === 'sell' ? -r.qty : r.qty), 0);
+          const extra = roundQty(q * (a.ratio - 1), rec.market);
+          if (extra <= EPS) continue;
+          const row = { symbol: rows[0].symbol, date: a.date, price: 0, qty: extra, side: 'buy', comment: `SuperApp: ${ratioWords(a)} on ${pretty(a.date)}, extra shares at no cost` };
+          added.push(row);
+          changes.push({ bucket: b.id, add: row });
+        }
+      }
+      if (changes.length) out.push({ ...base, id: `split:${rec.key}`, kind: 'split', auto: true, changes, text: `${rec.actions.map(a => `${ratioWords(a)[0].toUpperCase()}${ratioWords(a).slice(1)} on ${pretty(a.date)}`).join('; ')}` });
+    }
+
+    const L = rec.lots;
+    // A ticker sold in full at your brokers that Yahoo keeps for its history, such
+    // as a bucket of sold funds with the sales but not the buys: when the missing
+    // trades bring Yahoo to exactly zero, they are sure, so they go in automatically,
+    // into the bucket that holds its lots.
+    const sum = list => (list ?? []).reduce((n, l) => n + l.qty, 0);
+    const closes = !!L && rec.held <= 1e-3 && !L.buys.extra.length && !L.sells.extra.length && (L.buys.missing.length + L.sells.missing.length) > 0
+      && Math.abs(rec.yahooQty + sum(L.buys.missing) - sum(L.sells.missing)) <= Math.max(0.011, sum(L.buys.missing) * 0.001);
+    const home = closes && rec.buckets.length === 1 ? buckets.find(b => b.name === rec.buckets[0] && effectiveRows(b).some(r => rec.yahooSymbols.includes(r.symbol)))?.id : null;
+    const closing = closes ? ', which closes it at zero as at your brokers' : '';
+    if (L && sym) {
+      for (const l of L.buys.missing) {
+        const how = l.items.find(x => x.how)?.how ?? '';
+        const auto = closes || !how && l.date >= recent;
+        const bucket = home ?? chooseBucket(info, rec, l.date);
+        const brokers = [...new Set(l.items.map(x => x.broker).filter(Boolean))].join(', ');
+        const what = how ? `got from a ${how}` : 'bought';
+        out.push({ ...base, id: `buy:${rec.key}:${l.date}:${l.qty}`, kind: 'buy', auto, choose: true, date: l.date, qty: l.qty, price: l.price, broker: brokers,
+          changes: [{ bucket, add: { symbol: sym, date: l.date, price: Number(l.price.toFixed(4)), qty: l.qty, side: 'buy', comment: `SuperApp: ${what}${brokers ? ` at ${brokers}` : ''}` } }],
+          text: `${what[0].toUpperCase()}${what.slice(1)} ${l.qty} on ${pretty(l.date)}${brokers ? ` at ${brokers}` : ''}${l.price ? `, ${l.price.toFixed(2)} each` : ''}${closing}` });
+      }
+      for (const l of L.sells.missing) {
+        const brokers = [...new Set(l.items.map(x => x.broker).filter(Boolean))].join(', ');
+        // The sale goes to the bucket holding the most of the ticker then.
+        const held = buckets.map(b => ({ b, q: effectiveRows(b).filter(r => rec.yahooSymbols.includes(r.symbol) && r.date && r.date <= l.date).reduce((n, r) => n + (r.side === 'sell' ? -r.qty : r.qty), 0) })).sort((a, b) => b.q - a.q)[0];
+        const bucket = home ?? (held?.q > EPS ? held.b.id : chooseBucket(info, rec, l.date));
+        const out_ = l.items[0]?.how === 'out';
+        out.push({ ...base, id: `sell:${rec.key}:${l.date}:${l.qty}`, kind: 'sell', auto: closes, choose: true, date: l.date, qty: l.qty, price: l.price, broker: brokers,
+          changes: [{ bucket, add: { symbol: sym, date: l.date, price: Number(l.price.toFixed(4)), qty: l.qty, side: 'sell', comment: `SuperApp: ${out_ ? 'moved out' : 'sold'} at ${brokers}` } }],
+          text: `${out_ ? 'Moved out' : 'Sold'} ${l.qty} on ${pretty(l.date)} at ${brokers}${l.price ? `, ${l.price.toFixed(2)} each` : ''}` });
+      }
+      for (const l of [...L.buys.extra, ...L.sells.extra]) {
+        const changes = l.items.filter(x => Number.isInteger(x.i)).map(x => ({ bucket: x.bucket, remove: x.i }));
+        if (!changes.length) continue;
+        const sold = L.sells.extra.includes(l);
+        out.push({ ...base, id: `drop:${rec.key}:${l.date}:${l.qty}:${sold ? 's' : 'b'}`, kind: 'remove', auto: false, changes,
+          text: `Remove Yahoo's ${sold ? 'sale' : 'lot'} of ${l.qty} on ${pretty(l.date)} in ${[...new Set(l.items.map(x => x.bucketName))].join(', ')}; no broker has it${l.items.some(x => isMoved(x.comment)) ? ' (noted as bought at Yes Securities)' : ''}` });
+      }
+    }
+
+    for (const r of rec.relisted ?? []) {
+      if (!Number.isInteger(r.i)) continue;
+      out.push({ ...base, id: `relist:${r.bucket}:${r.i}`, kind: 'remove', auto: true, changes: [{ bucket: r.bucket, remove: r.i }],
+        text: `Old ticker ${r.symbol}: its lot of ${r.qty} on ${pretty(r.date)} in ${r.bucketName} is already listed as ${r.renamed}, so remove it` });
+    }
+    for (const r of rec.renamedRows ?? []) {
+      if (!Number.isInteger(r.i) || r.side === 'watch') continue;
+      const newSym = r.symbol.replace(/^[^.]+/, r.renamed);
+      out.push({ ...base, id: `rename:${r.bucket}:${r.i}`, kind: 'rename', auto: true,
+        changes: [{ bucket: r.bucket, remove: r.i }, { bucket: r.bucket, add: { symbol: newSym, date: r.date, price: r.price, qty: r.qty, side: r.side, comment: `${r.comment ? `${r.comment} · ` : ''}SuperApp: moved from ${r.symbol}` } }],
+        text: `Old ticker ${r.symbol}: list its ${r.side === 'sell' ? 'sale' : 'lot'} of ${r.qty} on ${pretty(r.date)} as ${newSym}` });
+    }
+    for (const { row: r, keptIn } of rec.duplicates ?? []) {
+      if (!Number.isInteger(r.i)) continue;
+      out.push({ ...base, id: `dup:${r.bucket}:${r.i}`, kind: 'remove', auto: true, changes: [{ bucket: r.bucket, remove: r.i }],
+        text: `Duplicate: the ${r.side === 'sell' ? 'sale' : 'lot'} of ${r.qty} on ${pretty(r.date)} in ${r.bucketName} is also in ${keptIn}, and your brokers have it once` });
+    }
+
+    if (rec.status === 'missing' && sym && rec.openLots.length) {
+      const date = rec.openLots.map(l => l.date).sort().pop();
+      const bucket = chooseBucket(info, rec, date);
+      const lots = byDay(rec.openLots);
+      out.push({ ...base, id: `hold:${rec.key}`, kind: 'missing', auto: false, choose: true, qty: rec.held, broker: rec.heldAt.join(', '),
+        changes: lots.map(l => ({ bucket, add: { symbol: sym, date: l.date, price: Number(l.price.toFixed(4)), qty: Number(l.qty.toFixed(6)), side: 'buy', comment: `SuperApp: held at ${[...new Set(l.items.map(x => x.broker))].join(', ')}` } })),
+        text: `${rec.held} held at ${rec.heldAt.join(', ')}, in no bucket: add its ${lots.length === 1 ? 'lot' : `${lots.length} open lots`}` });
+    }
+
+    if (rec.status === 'moved' && rec.move) {
+      const to = rec.move.to;
+      const k = rec.move.num ? rec.move.num / rec.move.den : 1;
+      const changes = [];
+      for (const b of buckets) for (const r of effectiveRows(b)) {
+        if (!rec.yahooSymbols.includes(r.symbol) || !Number.isInteger(r.i)) continue;
+        const newSym = r.symbol.replace(/^[^.\-]+/, to.replace(/\./g, rec.market === 'US' ? '-' : '.'));
+        changes.push({ bucket: b.id, remove: r.i });
+        if (r.side !== 'watch') changes.push({ bucket: b.id, add: { symbol: newSym, date: r.date, price: Number((r.price / k).toFixed(4)), qty: roundQty(r.qty * k, rec.market), side: r.side, comment: `${r.comment ? `${r.comment} · ` : ''}SuperApp: ${rec.symbol} became ${to}` } });
+      }
+      if (changes.length) out.push({ ...base, id: `move:${rec.key}`, kind: 'rename', auto: false, changes, text: `${rec.move.type === 'rename' ? 'Renamed' : 'Merged'} into ${to} on ${pretty(rec.move.date)}: list the lots under ${to}` });
+    }
+
+    if (rec.status === 'nobroker') {
+      const changes = [];
+      for (const b of buckets) for (const r of b.rows) if (rec.yahooSymbols.includes(r.symbol) && r.side !== 'watch' && !(b.removed ?? []).some(x => x.i === r.i)) changes.push({ bucket: b.id, remove: r.i });
+      if (changes.length) out.push({ ...base, id: `drop:${rec.key}`, kind: 'remove', auto: false, changes, text: `In Yahoo but no broker file has it: remove its ${changes.length === 1 ? 'lot' : `${changes.length} lots`}${rec.hints[0] ? ` (“${rec.hints[0]}”)` : ''}` });
+    }
+  }
+  return out;
+}
+
+// Puts a fix into its buckets, or takes it out again. `bucket` overrides where an
+// added lot goes. Returns the buckets changed.
+export function applyFix(buckets, fix, bucket) {
+  const changed = new Set();
+  for (const c of fix.changes) {
+    const b = buckets.find(x => x.id === (c.add && fix.choose && bucket ? bucket : c.bucket));
+    if (!b) continue;
+    if (c.add) (b.added ??= []).push({ ...c.add, fix: fix.id, auto: fix.auto, note: fix.text, ticker: fix.symbol, ...(fix.broker ? { broker: fix.broker } : {}) });
+    else (b.removed ??= []).push({ i: c.remove, fix: fix.id, note: fix.text, ticker: fix.symbol });
+    changed.add(b);
+  }
+  return [...changed];
+}
+export function undoFix(buckets, id) {
+  const changed = [];
+  for (const b of buckets) {
+    const before = (b.added?.length ?? 0) + (b.removed?.length ?? 0);
+    b.added = (b.added ?? []).filter(x => x.fix !== id);
+    b.removed = (b.removed ?? []).filter(x => x.fix !== id);
+    if (b.added.length + b.removed.length !== before) changed.push(b);
+  }
+  return changed;
+}
+
 export function cleanYahooBucket(x) {
   if (!x || typeof x.id !== 'string' || !Array.isArray(x.rows)) return null;
   const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const row = r => ({
+    symbol: r.symbol.slice(0, 40), date: isDate(r.date) ? r.date : null, qty: Number.isFinite(r.qty) ? r.qty : 0, price: Number.isFinite(r.price) ? r.price : 0,
+    side: ['buy', 'sell', 'watch'].includes(r.side) ? r.side : 'watch', quote: Number.isFinite(r.quote) ? r.quote : null, comment: String(r.comment ?? '').slice(0, 200),
+  });
+  const cells = a => (Array.isArray(a) ? a.slice(0, 40).map(c => String(c ?? '').slice(0, 400)) : null);
   return {
     id: x.id.slice(0, 200), folder: String(x.folder ?? '').slice(0, 80), name: String(x.name ?? '').slice(0, 120) || 'Portfolio',
-    rows: x.rows.filter(r => r && typeof r.symbol === 'string').map(r => ({
-      symbol: r.symbol.slice(0, 40), date: isDate(r.date) ? r.date : null, qty: Number.isFinite(r.qty) ? r.qty : 0, price: Number.isFinite(r.price) ? r.price : 0,
-      side: ['buy', 'sell', 'watch'].includes(r.side) ? r.side : 'watch', quote: Number.isFinite(r.quote) ? r.quote : null, comment: String(r.comment ?? '').slice(0, 200),
-    })),
+    rows: x.rows.filter(r => r && typeof r.symbol === 'string').map(r => ({ ...(Number.isInteger(r.i) ? { i: r.i } : {}), ...row(r) })),
+    // The file as Yahoo exported it, so a corrected copy can go back in its format.
+    ...(cells(x.head) ? { head: cells(x.head) } : {}),
+    ...(Array.isArray(x.raw) ? { raw: x.raw.map(cells).filter(Boolean) } : {}),
+    added: Array.isArray(x.added) ? x.added.filter(r => r && typeof r.symbol === 'string' && isDate(r.date)).map(r => ({ ...row(r), fix: String(r.fix ?? '').slice(0, 200), auto: !!r.auto, note: String(r.note ?? '').slice(0, 300), ticker: String(r.ticker ?? '').slice(0, 40), ...(r.broker ? { broker: String(r.broker).slice(0, 120) } : {}) })) : [],
+    removed: Array.isArray(x.removed) ? x.removed.filter(r => r && Number.isInteger(r.i)).map(r => ({ i: r.i, fix: String(r.fix ?? '').slice(0, 200), note: String(r.note ?? '').slice(0, 300), ticker: String(r.ticker ?? '').slice(0, 40) })) : [],
+    ...(x.created ? { created: true } : {}),
     loadedAt: Number.isFinite(x.loadedAt) ? x.loadedAt : Date.now(),
   };
 }

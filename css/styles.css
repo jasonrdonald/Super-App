@@ -1182,3 +1182,11 @@ th.num .pf-th { justify-content: flex-end; }
   .holdings.pf-basic th, .holdings.pf-basic td { padding-left: 5px; padding-right: 5px; }
   .holdings.pf-basic td { font-size: .8rem; }
 }
+.yb-fix td:nth-child(2) { min-width: 180px; }
+.yb-fix td:last-child { white-space: nowrap; }
+.yb-pick { max-width: 220px; font: inherit; font-size: .85rem; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.yb-fix-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.yb-fix-head .btn { margin-left: auto; }
+.linkish { background: none; border: 0; padding: 0 2px; color: var(--accent); font: inherit; font-size: .82rem; cursor: pointer; text-decoration: underline; }
+.yb-steps { padding-left: 20px; }
+.yb-steps li { margin: 4px 0; }

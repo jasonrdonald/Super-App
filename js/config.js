@@ -1,4 +1,4 @@
-export const VERSION = '1.52.0';
+export const VERSION = '1.53.0';
 
 export const CONFIG = {
   // Google OAuth 2.0 Web Client ID for Drive backup (see README.md).
