@@ -8,7 +8,7 @@ import * as db from './db.js';
 import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { logImport } from './import-log.js';
-import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows } from './yahoo.js';
+import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows, rowBrokers, bucketByBroker } from './yahoo.js';
 import { zipFiles } from './public-data.js';
 
 const HOME = '#/s/portfolio/buckets';
@@ -133,6 +133,18 @@ export function bucketsView(r, kit) {
   }
 
   const holdingsOf = new Map(buckets.map(b => [b.id, bucketHoldings(b, recon)]));
+
+  // Each bucket's holdings broker by broker, built from the transactions at each
+  // broker: a buy or sale goes to the broker whose trade it matches, a split row
+  // follows the lots it grew, and the rest fill what each broker still holds.
+  const rb = rowBrokers(recon);
+  const NONE = 'Not at your brokers';
+  const sumOf = (list, k) => list.reduce((n, h) => n + (h[k] ?? 0), 0);
+  const byBroker = b => [...bucketByBroker(b, recon, rb)]
+    .map(([broker, list]) => { const open = list.filter(h => h.qty > EPS); return { broker: broker || NONE, holdings: open, cost: sumOf(open, 'cost'), value: sumOf(open, 'value'), shown: sumOf(open, 'shown') }; })
+    .filter(x => x.holdings.length)
+    .sort((a, b) => (a.broker === NONE) - (b.broker === NONE) || b.value - a.value);
+  const brokerPath = name => `${HOME}/~broker/${encodeURIComponent(name)}`;
   const issuesIn = b => holdingsOf.get(b.id).filter(h => h.rec && !['ok', 'closed'].includes(h.rec.status) && Math.abs(h.qty) > EPS);
   const curOfBucket = b => (holdingsOf.get(b.id).length && holdingsOf.get(b.id).every(h => h.rec?.market === 'US') ? 'USD' : 'INR');
   const totals = b => {
@@ -172,13 +184,13 @@ export function bucketsView(r, kit) {
           ${kit.stat('To check', String(issues.length), issues.length ? 'Tickers that don\'t match your brokers' : 'Everything matches')}
         </div>
         ${edits ? `<div class="btn-row"><span class="muted small">Includes your fixes: ${[bucket.added?.length && `${A.plural(bucket.added.length, 'row')} added`, bucket.removed?.length && `${A.plural(bucket.removed.length, 'row')} removed`].filter(Boolean).join(', ')}.</span><button class="btn sm" data-act="pf-yb-export-one" data-id="${A.esc(bucket.id)}">${icon('download')}<span>Download corrected CSV</span></button><a class="btn sm" href="${HOME}/~fix">${icon('check')}<span>Fix Yahoo</span></a></div>` : ''}
-        <section class="panel"><h2>Holdings</h2>
+        ${byBroker(bucket).map(g => { const gain = g.value - g.cost; return `<section class="panel"><h2><a href="${brokerPath(g.broker)}">${A.esc(g.broker)}</a> · ${A.plural(g.holdings.length, 'holding')}</h2>
+          <p class="muted small yb-grid-sum">Cost ${money(g.cost, t.cur)} · As Yahoo shows ${money(g.shown, t.cur)} · Value ${money(g.value, t.cur)} · Gain <span class="${tone(gain)}">${money(gain, t.cur)}${g.cost > 0 ? ` (${pct(gain / g.cost * 100)})` : ''}</span></p>
           <div class="holdings-wrap"><table class="holdings pf-summary yb-table">
-            <thead><tr><th>Ticker</th><th class="num">Qty in Yahoo</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">As Yahoo shows</th><th class="num">Should show</th><th class="num">Value</th><th class="num">Gain</th><th>Brokers</th></tr></thead>
-            <tbody>${open.map(row).join('')}</tbody>
-          </table></div>
-          <p class="muted small chart-note">Qty, cost and As Yahoo shows are this bucket's own lots, as Yahoo has them. Should show applies the splits and bonuses since each lot, and Value uses that. The Brokers column checks each ticker across all your buckets against all your brokers; hover it for why.${watch ? ` ${A.plural(watch, 'watch-only row')} with no trade date ${watch === 1 ? 'is' : 'are'} left out.` : ''}</p>
-        </section>
+            <thead><tr><th>Ticker</th><th class="num">Qty in Yahoo</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">As Yahoo shows</th><th class="num">Should show</th><th class="num">Value</th><th class="num">Gain</th><th>Status</th></tr></thead>
+            <tbody>${g.holdings.map(row).join('')}</tbody>
+          </table></div></section>`; }).join('')}
+        <p class="muted small chart-note">Each grid is one broker's part of this bucket, built from the bucket's transactions at that broker: a buy or sale goes to the broker whose trade it matches, a split or bonus row follows the lots it grew, and the rest go to the broker still holding the shares. Qty, cost and As Yahoo shows are Yahoo's own lots; Should show applies the splits and bonuses since each lot, and Value uses that. Status checks each ticker across all your buckets against all your brokers; hover it for why.${watch ? ` ${A.plural(watch, 'watch-only row')} with no trade date ${watch === 1 ? 'is' : 'are'} left out.` : ''}</p>
         ${issues.length ? `<section class="panel"><h2>To fix in Yahoo</h2><ul class="yb-issues">${issues.map(h => `<li><div><b>${A.esc(h.symbol)}</b> ${badge(h.rec)} ${A.esc(describe(h.rec))}</div>${lotLines(h.rec)}</li>`).join('')}</ul></section>` : ''}
         ${closed.length ? `<section class="panel"><details class="pf-details"><summary>Closed in this bucket · ${closed.length}</summary><p class="muted small">${closed.map(h => A.esc(h.symbol)).join(', ')}</p></details></section>` : ''}
       </div></div>`;
@@ -237,6 +249,30 @@ export function bucketsView(r, kit) {
     return bind();
   }
 
+  /* ---------- one broker across the buckets ---------- */
+  if (tab.startsWith('~broker/')) {
+    const name = tab.slice(8);
+    const parts = buckets.map(b => ({ b, t: totals(b), x: byBroker(b).find(y => y.broker === name) })).filter(p => p.x);
+    const total = parts.reduce((n, p) => n + (toInr(p.x.value, p.t.cur) ?? 0), 0);
+    const totalCost = parts.reduce((n, p) => n + (toInr(p.x.cost, p.t.cur) ?? 0), 0);
+    const tickers = new Set(parts.flatMap(p => p.x.holdings.map(h => h.key)));
+    A.view.innerHTML = `${kit.hero(name, `${A.plural(tickers.size, 'ticker')} in ${A.plural(parts.length, 'bucket')}`, HOME)}
+      <div class="scroll"><div class="pay-page pf-page">
+        <div class="stats four">
+          ${kit.stat('Value', money(total), 'In your buckets, US at today\'s rate')}
+          ${kit.stat('Gain', money(total - totalCost), `On ${money(totalCost)} cost in Yahoo`, tone(total - totalCost))}
+          ${kit.stat('Tickers', String(tickers.size), name === NONE ? 'In Yahoo, not held at a broker' : 'Held here, across your buckets')}
+          ${kit.stat('Buckets', String(parts.length), 'With holdings here')}
+        </div>
+        ${parts.map(({ b, t, x }) => `<section class="panel"><h2><a href="${bucketPath(b)}">${A.esc(b.name)}</a> <span class="muted small">${A.esc(b.folder)} · cost ${money(x.cost, t.cur)} · value ${money(x.value, t.cur)}</span></h2>
+          <div class="holdings-wrap"><table class="holdings pf-summary yb-table">
+            <thead><tr><th>Ticker</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">Value</th><th class="num">Gain</th></tr></thead>
+            <tbody>${x.holdings.map(h => `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th><td class="num">${qty(h.adj)}</td><td class="num">${price(h.avg, t.cur)}</td><td class="num">${money(h.cost, t.cur)}</td><td class="num">${price(h.price, t.cur)}</td><td class="num">${money(h.value, t.cur)}</td><td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, t.cur)}</td></tr>`).join('')}</tbody>
+          </table></div></section>`).join('') || '<p class="muted">Nothing in your buckets is held here.</p>'}
+      </div></div>`;
+    return bind();
+  }
+
   /* ---------- reconciliation ---------- */
   const groups = [
     ['split', 'Splits and bonuses Yahoo hasn\'t applied', 'Multiply each lot bought before the date by the ratio and divide its price by the same, or add a row of the extra shares at no cost.'],
@@ -278,6 +314,23 @@ export function bucketsView(r, kit) {
   const inr = k => all.reduce((n, x) => n + (toInr(x.t[k], x.t.cur) ?? 0), 0);
   const problem = recon.filter(x => !['ok', 'closed'].includes(x.status));
   const folders = [...new Set(buckets.map(b => b.folder))];
+  const brokersOf = new Map(buckets.map(b => [b.id, byBroker(b)]));
+  const brokerTotals = new Map();
+  for (const { b, t } of all) for (const x of brokersOf.get(b.id)) {
+    const e = brokerTotals.get(x.broker) ?? { broker: x.broker, value: 0, cost: 0, tickers: new Set(), buckets: new Set() };
+    e.value += toInr(x.value, t.cur) ?? 0;
+    e.cost += toInr(x.cost, t.cur) ?? 0;
+    x.holdings.forEach(h => e.tickers.add(h.key));
+    e.buckets.add(b.id);
+    brokerTotals.set(x.broker, e);
+  }
+  const brokerList = [...brokerTotals.values()].sort((a, b) => (a.broker === NONE) - (b.broker === NONE) || b.value - a.value);
+  const brokerSum = brokerList.reduce((n, x) => n + x.value, 0);
+  const brokerPanel = brokerList.length ? `<section class="panel"><h2>By broker</h2>
+    <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
+      <thead><tr><th>Broker</th><th class="num">Tickers</th><th class="num">Buckets</th><th class="num">Cost</th><th class="num">Value</th><th class="num">Gain</th><th class="num">Share</th></tr></thead>
+      <tbody>${brokerList.map(x => `<tr><th scope="row"><a href="${brokerPath(x.broker)}">${A.esc(x.broker)}</a></th><td class="num">${x.tickers.size}</td><td class="num">${x.buckets.size}</td><td class="num">${money(x.cost)}</td><td class="num">${money(x.value)}</td><td class="num ${tone(x.value - x.cost)}">${money(x.value - x.cost)}</td><td class="num">${brokerSum ? `${(x.value / brokerSum * 100).toFixed(1)}%` : '–'}</td></tr>`).join('')}</tbody>
+    </table></div><p class="muted small chart-note">Your buckets' transactions totalled broker by broker: each buy or sale goes to the broker whose trade it matches, and the rest to the broker still holding the shares. Open a broker to see its holdings bucket by bucket. US holdings are at today's rate.</p></section>` : '';
   A.view.innerHTML = `${kit.hero('Yahoo buckets', `${A.plural(buckets.length, 'portfolio')} from Yahoo Finance`, '#/s/portfolio')}
     <div class="scroll"><div class="pay-page pf-page">
       <div class="btn-row">${loadButtons}<a class="btn sm" href="${HOME}/~recon">${icon('check')}<span>Reconciliation</span></a><a class="btn sm primary" href="${HOME}/~fix">${icon('edit')}<span>Fix Yahoo</span></a><button class="btn sm" data-act="pf-yb-clear">${icon('trash')}<span>Remove all</span></button></div>
@@ -289,11 +342,12 @@ export function bucketsView(r, kit) {
         ${kit.stat('To check', String(problem.length), `<a href="${HOME}/~recon">See the reconciliation</a>`)}
       </div>
       <div class="pf-period-row">${Object.entries(STATUS).filter(([k]) => !['ok', 'closed'].includes(k)).map(([k, [l, c]]) => { const n = recon.filter(x => x.status === k).length; return n ? `<a class="yb-badge yb-${c}" href="${HOME}/~recon">${l} ${n}</a>` : ''; }).join('')}</div>
+      ${brokerPanel}
       ${folders.map(f => `<section class="panel"><h2>${A.esc(f || 'Portfolios')}</h2>
         <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
-          <thead><tr><th>Portfolio</th><th class="num">Holdings</th><th class="num">Cost</th><th class="num">As Yahoo shows</th><th class="num">Corrected value</th><th class="num">Gain</th><th class="num">Gain %</th><th class="num">To check</th></tr></thead>
+          <thead><tr><th>Portfolio</th><th class="num">Holdings</th><th class="num">Cost</th><th class="num">As Yahoo shows</th><th class="num">Corrected value</th><th class="num">Gain</th><th class="num">Gain %</th><th>Held at</th><th class="num">To check</th></tr></thead>
           <tbody>${all.filter(x => x.b.folder === f).map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a></th><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
-            <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="num">${issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
+            <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="yb-held-at">${brokersOf.get(b.id).map(x => `<span class="yb-held${x.broker === NONE ? ' yb-held-none' : ''}">${A.esc(x.broker)}</span>`).join('')}</td><td class="num">${issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
         </table></div></section>`).join('')}
       <p class="muted small chart-note">Each bucket is one Yahoo portfolio, named by its file, in the order Yahoo would list them. Cost and As Yahoo shows use Yahoo's own quantities, so they line up with its screen; Corrected value applies the splits and bonuses Yahoo leaves out. Prices are your Portfolio's, or Yahoo's from the file for tickers you no longer hold. US buckets are in dollars.</p>
     </div></div>`;

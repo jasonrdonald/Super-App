@@ -1190,3 +1190,8 @@ th.num .pf-th { justify-content: flex-end; }
 .linkish { background: none; border: 0; padding: 0 2px; color: var(--accent); font: inherit; font-size: .82rem; cursor: pointer; text-decoration: underline; }
 .yb-steps { padding-left: 20px; }
 .yb-steps li { margin: 4px 0; }
+.yb-held { display: inline-block; font-size: .72rem; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--text); white-space: nowrap; font-weight: 400; }
+.yb-held-none { background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.yb-held-at { max-width: 240px; }
+.yb-held-at .yb-held { margin: 1px 3px 1px 0; }
+.yb-grid-sum { margin: -4px 0 8px; }

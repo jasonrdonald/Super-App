@@ -43,7 +43,7 @@ export const parseYahooCsv = text => parseYahooFile(text).rows;
 
 // A bucket as Yahoo will have it once your changes are in: its own rows less the
 // ones removed, plus the rows added.
-export const effectiveRows = b => [...b.rows.filter(r => !(b.removed ?? []).some(x => x.i === r.i)), ...(b.added ?? [])];
+export const effectiveRows = b => [...b.rows.filter(r => !(b.removed ?? []).some(x => x.i === r.i)).map(r => ({ ...r, ref: `r${r.i}` })), ...(b.added ?? []).map((r, k) => ({ ...r, ref: `a${k}` }))];
 
 // The file to import back into Yahoo: the header and every original row exactly as
 // exported, less those removed, then the added rows in the same columns. Yahoo
@@ -160,10 +160,11 @@ export function reconcileBuckets(buckets, sources) {
       const line = src.lines.find(l => l.symbol === p.symbol);
       const market = src.market === 'IN' && line?.mutualFund ? 'MF' : src.market;
       const key = `${market}:${p.symbol}`;
-      const e = app.get(key) ?? { key, market, symbol: p.symbol, name: line?.name || '', held: 0, value: 0, price: null, buys: [], sells: [], openLots: [], brokers: new Set(), heldAt: new Set(), actions: [], rate: src.rate ?? 1 };
+      const e = app.get(key) ?? { key, market, symbol: p.symbol, name: line?.name || '', held: 0, value: 0, price: null, buys: [], sells: [], openLots: [], brokers: new Set(), heldAt: new Set(), heldBy: {}, actions: [], rate: src.rate ?? 1 };
       const held = p.lots.reduce((n, l) => n + l.qty, 0);
       for (const l of p.lots) if (l.qty > EPS) e.openLots.push({ date: l.date, qty: l.qty, price: l.price, broker: src.account.name });
       e.held += held;
+      if (held > EPS) e.heldBy[src.account.name] = (e.heldBy[src.account.name] ?? 0) + held;
       if (held > EPS) e.heldAt.add(src.account.name);
       e.value += (line?.value ?? 0) * (src.rate ?? 1);
       if (line?.price != null) e.price = line.price;
@@ -340,7 +341,7 @@ export function reconcileBuckets(buckets, sources) {
       // Only where the broker bears it out: Yahoo lots you already corrected stay as typed.
       applySplits: actions.length > 0 && (status === 'split' || status === 'diff' && base === yAdj && Math.abs(yAdj - yQty) > EPS), actions: actions.filter(a => rows.some(r => r.date < a.date)), recorded, adjustments,
       move, status, lots, price: e?.price ?? rows.find(r => r.quote != null)?.quote ?? null, value: e?.value ?? 0,
-      brokers: e ? [...e.brokers] : [], heldAt: e ? [...e.heldAt] : [], openLots: e?.openLots ?? [],
+      brokers: e ? [...e.brokers] : [], heldAt: e ? [...e.heldAt] : [], heldBy: e?.heldBy ?? {}, brokerBuys: e?.buys ?? [], brokerSells: e?.sells ?? [], openLots: e?.openLots ?? [],
       hints: [...new Set(rows.map(r => r.comment).filter(Boolean))],
     });
   }
@@ -349,10 +350,113 @@ export function reconcileBuckets(buckets, sources) {
 
 // One bucket's holdings: what Yahoo shows for each ticker, and what it should
 // show once splits and bonuses after each lot are applied.
-export function bucketHoldings(bucket, recon) {
+// The broker behind each transaction in the buckets, as a map from `bucket|ref` to
+// [{ broker, share }] (an empty broker for shares no broker holds). Buys and sales
+// go to the broker whose trade they match; a split or bonus row follows the lots it
+// grew, at the brokers holding them before the date; the rest fill what each broker
+// still holds, so its transactions add up to its holding where they can.
+export function rowBrokers(recon) {
+  const out = new Map();
+  const keyOfRow = r => `${r.bucket}|${r.ref}`;
+  const main = lot => { const by = new Map(); for (const x of lot.items) by.set(x.broker, (by.get(x.broker) ?? 0) + x.qty); return [...by].sort((p, q) => q[1] - p[1])[0]?.[0]; };
+  for (const rec of recon) {
+    const factor = r => (rec.applySplits ? factorAfter(pendingIn(rec.actions, r.bucket), r.date) : 1);
+    const signed = r => (r.side === 'sell' ? -1 : 1) * r.qty * factor(r);
+    const isAdj = r => r.side === 'buy' && !r.price && /split|bonus/i.test(r.comment ?? '');
+    const set = (r, parts) => out.set(keyOfRow(r), parts.filter(p => p.share > EPS));
+    const done = new Set();
+    for (const [y, b] of matchLots(rec.brokerBuys ?? [], rec.rows.filter(r => r.side === 'buy' && !isAdj(r))).matched) {
+      const broker = main(b);
+      if (broker) for (const r of y.items) { set(r, [{ broker, share: 1 }]); done.add(r); }
+    }
+    for (const [y, b] of matchLots(rec.brokerSells ?? [], rec.rows.filter(r => r.side === 'sell')).matched) {
+      const broker = main(b);
+      if (broker) for (const r of y.items) { set(r, [{ broker, share: 1 }]); done.add(r); }
+    }
+    // What a bucket's assigned rows hold at each broker before a date.
+    const heldBefore = (bucket, date) => {
+      const m = new Map();
+      for (const r of rec.rows) {
+        if (r.bucket !== bucket || !done.has(r) || r.date >= date) continue;
+        for (const p of out.get(keyOfRow(r))) m.set(p.broker, (m.get(p.broker) ?? 0) + signed(r) * p.share);
+      }
+      return [...m].filter(([, q]) => q > EPS);
+    };
+    const held = Object.entries(rec.heldBy ?? {}).filter(([, q]) => q > EPS);
+    const spread = list => { const total = list.reduce((n, [, q]) => n + q, 0); return total > EPS ? list.map(([broker, q]) => ({ broker, share: q / total })) : []; };
+    for (const r of rec.rows.filter(r => isAdj(r) && !done.has(r))) {
+      const parts = spread(heldBefore(r.bucket, r.date));
+      set(r, parts.length ? parts : spread(held).length ? spread(held) : [{ broker: '', share: 1 }]);
+      done.add(r);
+    }
+    // What each broker holds beyond the rows already given to it.
+    const left = new Map(held);
+    for (const r of done) for (const p of out.get(keyOfRow(r))) if (p.broker) left.set(p.broker, (left.get(p.broker) ?? 0) - signed(r) * p.share);
+    for (const r of rec.rows.filter(r => r.side === 'buy' && !done.has(r)).sort((p, q) => q.qty - p.qty)) {
+      let need = r.qty * factor(r);
+      const parts = [];
+      for (const broker of [...left.keys()].sort((p, q) => left.get(q) - left.get(p))) {
+        const q = Math.min(need, left.get(broker));
+        if (q <= EPS) continue;
+        parts.push({ broker, share: q / (r.qty * factor(r)) });
+        left.set(broker, left.get(broker) - q);
+        need -= q;
+      }
+      if (need > 1e-4 * Math.max(1, r.qty)) parts.push({ broker: '', share: need / (r.qty * factor(r)) });
+      set(r, parts);
+      done.add(r);
+    }
+    // A sale no broker shows comes out of the broker the bucket held the most at.
+    for (const r of rec.rows.filter(r => r.side === 'sell' && !done.has(r))) {
+      const top = heldBefore(r.bucket, r.date).sort((p, q) => q[1] - p[1])[0]?.[0] ?? held.sort((p, q) => q[1] - p[1])[0]?.[0] ?? '';
+      set(r, [{ broker: top, share: 1 }]);
+      done.add(r);
+    }
+    // Lots matched by date alone can land at the wrong broker, such as shares bought
+    // at one broker and moved to another. Where a broker ends up with more than it
+    // holds and another with less, the extra moves across, whole lots first.
+    const owned = new Map(held);
+    const assigned = new Map();
+    for (const r of rec.rows) for (const p of out.get(keyOfRow(r)) ?? []) assigned.set(p.broker, (assigned.get(p.broker) ?? 0) + signed(r) * p.share);
+    const short = () => [...owned].map(([b, q]) => [b, q - (assigned.get(b) ?? 0)]).filter(([, d]) => d > 1e-6).sort((p, q) => q[1] - p[1]);
+    for (const [from, has] of [...assigned].sort((p, q) => (p[0] === '') - (q[0] === ''))) {
+      let extra = has - (owned.get(from) ?? 0);
+      if (extra <= 1e-6) continue;
+      const lots = rec.rows.filter(r => r.side === 'buy' && (out.get(keyOfRow(r)) ?? []).some(p => p.broker === from))
+        .map(r => ({ r, q: signed(r) * out.get(keyOfRow(r)).find(p => p.broker === from).share }))
+        .sort((p, q) => (q.q <= extra + 1e-6) - (p.q <= extra + 1e-6) || q.q - p.q);
+      for (const { r } of lots) {
+        // What no broker can take stays as not at your brokers.
+        for (const [to, gap] of [...short(), ...(from ? [['', Infinity]] : [])]) {
+          const left = (out.get(keyOfRow(r)).find(p => p.broker === from)?.share ?? 0) * signed(r);
+          const move = Math.min(left, extra, gap);
+          if (move <= 1e-6 || extra <= 1e-6) continue;
+          const parts = out.get(keyOfRow(r));
+          const total = signed(r);
+          const src = parts.find(p => p.broker === from);
+          src.share -= move / total;
+          const dst = parts.find(p => p.broker === to);
+          if (dst) dst.share += move / total; else parts.push({ broker: to, share: move / total });
+          out.set(keyOfRow(r), parts.filter(p => p.share > 1e-9));
+          assigned.set(from, assigned.get(from) - move);
+          assigned.set(to, (assigned.get(to) ?? 0) + move);
+          extra -= move;
+          if (!out.get(keyOfRow(r)).some(p => p.broker === from)) break;
+        }
+        if (extra <= 1e-6) break;
+      }
+    }
+  }
+  return out;
+}
+
+export function bucketHoldings(bucket, recon, weight = () => 1) {
   const byKey = new Map();
-  for (const r of effectiveRows(bucket)) {
-    if (r.side === 'watch') continue;
+  for (const row of effectiveRows(bucket)) {
+    if (row.side === 'watch') continue;
+    const w = weight(row);
+    if (w <= EPS) continue;
+    const r = w === 1 ? row : { ...row, qty: row.qty * w };
     const k = yahooKey(r.symbol);
     if (k.market === 'FX') continue;
     const rec = recon.find(x => x.yahooSymbols.includes(r.symbol));
@@ -376,6 +480,15 @@ export function bucketHoldings(bucket, recon) {
     const value = price != null ? h.adj * price : null;
     return { ...h, price, shown, value, gain: value != null && h.qty > EPS ? value - h.cost : null, avg: h.qty > EPS ? h.cost / h.qty : null };
   }).sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
+}
+
+// A bucket's holdings broker by broker, each built from the transactions (or the
+// share of them) at that broker: broker → holdings, as bucketHoldings gives them.
+export function bucketByBroker(bucket, recon, rb) {
+  const partsOf = r => rb.get(`${bucket.id}|${r.ref}`) ?? [];
+  const brokers = new Set();
+  for (const r of effectiveRows(bucket)) for (const p of partsOf(r)) brokers.add(p.broker);
+  return new Map([...brokers].map(br => [br, bucketHoldings(bucket, recon, r => partsOf(r).find(p => p.broker === br)?.share ?? 0)]));
 }
 
 /* ---------- fixes to send back to Yahoo ---------- */
