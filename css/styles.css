@@ -1195,3 +1195,6 @@ th.num .pf-th { justify-content: flex-end; }
 .yb-held-at { max-width: 240px; }
 .yb-held-at .yb-held { margin: 1px 3px 1px 0; }
 .yb-grid-sum { margin: -4px 0 8px; }
+.yb-mode { align-items: center; gap: 6px; }
+.yb-mode button { cursor: pointer; border: 1px solid var(--border); }
+.yb-mode button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }

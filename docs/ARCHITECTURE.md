@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.54.0**.
+Version described: **1.56.1**.
 
 ---
 
@@ -87,7 +87,7 @@ js/
   retirals-view.js       Retirals dashboard + EPF / NPS / PPF / LIC pages
   loans-view.js          Loans list, loan page, charts, revisions
   banks-view.js          Bank accounts: balances, interest income report, account pages
-  buckets-view.js        Portfolio buckets: each tracker portfolio in grids by broker, its reconciliation, and fixes with corrected CSV export
+  buckets-view.js        Portfolio buckets: each tracker portfolio in grids by broker, its reconciliation (per-bucket mode), and fixes with corrected CSV export
   networth-view.js       Balance sheet tree, mix, milestones
 
   ── Domain logic (no DOM) ──

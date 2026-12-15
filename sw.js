@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION when shipping changes so clients update.
-const VERSION = 'v1.54.0';
+const VERSION = 'v1.56.1';
 const CACHE = `notes-${VERSION}`;
 const ASSETS = [
   './',

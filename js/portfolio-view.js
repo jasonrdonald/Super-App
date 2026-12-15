@@ -422,7 +422,7 @@ export function bucketSources() {
       account: { id: a.id, name: a.name, kind: a.kind },
       market: isUsd(a) ? 'US' : a.kind === 'crypto' ? 'CR' : a.kind === 'mf' ? 'MF' : 'IN',
       rate: isUsd(a) ? fxRate() : 1,
-      positions: [...c.positions.values()], lines: c.lines, actions: allActions(marketFor(a)),
+      positions: [...c.positions.values()], lines: c.lines, actions: allActions(marketFor(a)), ignore: a.bucketIgnore ?? [],
     };
   });
 }
@@ -4258,7 +4258,7 @@ export async function portfolioAction(b) {
     case 'pf-menu': return accountMenu(id);
     case 'pf-home-menu': return homeMenu();
     case 'pf-load': return A.$('#pf-files')?.click();
-    case 'pf-yb-clear': case 'pf-yb-auto': case 'pf-yb-apply': case 'pf-yb-undo': case 'pf-yb-undo-all': case 'pf-yb-export': case 'pf-yb-export-one': return bucketsAction(b, A, bucketSources);
+    case 'pf-yb-clear': case 'pf-yb-auto': case 'pf-yb-apply': case 'pf-yb-undo': case 'pf-yb-undo-all': case 'pf-yb-export': case 'pf-yb-export-one': case 'pf-yb-mode': case 'pf-yb-datetol': case 'pf-yb-ignore': case 'pf-yb-unignore': return bucketsAction(b, A, bucketSources);
     case 'pf-fno-review': return reviewFnoStrategy(id);
     case 'pf-refresh': return refreshMarket(true);
     case 'pf-public-backup': return backupPublic();

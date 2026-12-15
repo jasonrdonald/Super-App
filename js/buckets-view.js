@@ -8,7 +8,7 @@ import * as db from './db.js';
 import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { logImport } from './import-log.js';
-import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows, rowBrokers, bucketByBroker } from './yahoo.js';
+import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows, rowBrokers, bucketByBroker, MODES, modeOf, LEFT_OUT, lotDates, creditTotals } from './yahoo.js';
 import { zipFiles } from './public-data.js';
 
 const HOME = '#/s/portfolio/buckets';
@@ -26,7 +26,11 @@ export function bucketsView(r, kit) {
   const fmt = cur => new Intl.NumberFormat(cur === 'USD' ? 'en-US' : CONFIG.locale, { style: 'currency', currency: cur, maximumFractionDigits: cur === 'USD' ? 2 : 0 });
   const money = (v, cur = 'INR') => (v == null ? '–' : isPrivate() ? MASK : cur === 'INR' && shortAmounts() ? shortMoney(v) : fmt(cur).format(v));
   const price = (v, cur = 'INR') => (v == null ? '–' : isPrivate() ? MASK : fmt(cur).format(v).replace(/\.00$/, ''));
-  const qty = v => (Math.abs(v) < EPS ? '0' : Number(v.toFixed(Math.abs(v) < 10 && v % 1 ? 4 : 3)).toLocaleString(CONFIG.locale));
+  // Coins show up to 8 decimals, as they are bought in tiny amounts; shares and fund units fewer.
+  const isCoin = at => (at?.market ?? String(at?.key ?? '').split(':')[0]) === 'CR';
+  const qty = (v, at) => (isCoin(at)
+    ? (Math.abs(v) < 5e-9 ? '0' : v.toLocaleString(CONFIG.locale, { maximumFractionDigits: 8 }))
+    : Math.abs(v) < EPS ? '0' : Number(v.toFixed(Math.abs(v) < 10 && v % 1 ? 4 : 3)).toLocaleString(CONFIG.locale));
   const day = s => A.fmt(new Date(`${s}T00:00:00`), { dateStyle: 'medium' });
   const pct = v => (v == null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`);
   const tone = v => (v == null || Math.abs(v) < 0.005 ? '' : v > 0 ? 'up' : 'down');
@@ -43,6 +47,9 @@ export function bucketsView(r, kit) {
   const loadButtons = `<label class="btn sm primary">${icon('upload')}<span>Load folder</span><input id="yb-folder" type="file" webkitdirectory multiple hidden></label>
     <label class="btn sm">${icon('file')}<span>Load CSVs</span><input id="yb-files" type="file" multiple accept=".csv,text/csv" hidden></label>`;
 
+  const LEFT = { skip: ['Not reconciled', 'This bucket is set not to be reconciled.'], ignored: ['Ignored', 'Yahoo has no current price for it, so it is left out of the reconciliation.'] };
+  const leftBadge = k => `<span class="yb-badge yb-muted" title="${A.esc(LEFT[k][1])}">${LEFT[k][0]}</span>`;
+  const modeBadge = b => (modeOf(b) === 'full' ? '' : ` <span class="yb-badge yb-muted">${A.esc(MODES[modeOf(b)])}</span>`);
   const badge = rec => { const [l, c] = STATUS[rec?.status] ?? ['–', 'muted']; return `<span class="yb-badge yb-${c}" title="${A.esc(describe(rec))}">${l}</span>`; };
   const ratioText = a => `shares ×${Number(a.ratio.toFixed(4))}`;
   const brokerHint = rec => {
@@ -54,14 +61,14 @@ export function bucketsView(r, kit) {
     if (!rec) return '';
     const at = rec.heldAt.length ? rec.heldAt.join(', ') : rec.brokers.join(', ');
     switch (rec.status) {
-      case 'ok': return `Matches the ${qty(rec.held)} held at ${at}.`;
+      case 'ok': return `Matches the ${qty(rec.held, rec)} held at ${at}.`;
       case 'closed': return 'Sold, and the sale is in Yahoo too.';
-      case 'split': return `${rec.actions.map(a => `${a.type === 'bonus' ? 'Bonus' : 'Split'} on ${day(a.date)}, ${ratioText(a)}`).join('; ')}. Yahoo shows ${qty(rec.yahooQty)}; it should show ${qty(rec.held)}.`;
-      case 'diff': return `Your brokers hold ${qty(rec.held)}; Yahoo shows ${qty(rec.yahooQty)}${Math.abs(rec.yahooAdj - rec.yahooQty) > EPS ? ` (${qty(rec.yahooAdj)} after splits)` : ''}, so ${qty(Math.abs(rec.delta))} ${rec.delta > 0 ? 'more' : 'fewer'} at your brokers.`;
-      case 'sold': return rec.yahooQty < 0 ? `Yahoo has the sale of ${qty(-rec.yahooQty)} but not the buys before it.` : `Sold at ${rec.brokers.join(', ')}; Yahoo still shows ${qty(rec.yahooQty)}.`;
-      case 'missing': return `${qty(rec.held)} held at ${at}, in no Yahoo portfolio.`;
-      case 'nobroker': return `Yahoo shows ${qty(rec.yahooQty)}, but no broker file you loaded has it${brokerHint(rec)}.`;
-      case 'moved': return `${rec.move.type === 'rename' ? 'Renamed' : 'Merged'} into ${rec.move.to} on ${day(rec.move.date)}${rec.move.num ? ` at ${rec.move.num}:${rec.move.den}` : ''}. Yahoo still lists ${qty(rec.yahooQty)} under the old ticker.`;
+      case 'split': return `${rec.actions.map(a => `${a.type === 'bonus' ? 'Bonus' : 'Split'} on ${day(a.date)}, ${ratioText(a)}`).join('; ')}. Yahoo shows ${qty(rec.yahooQty, rec)}; it should show ${qty(rec.held, rec)}.`;
+      case 'diff': return `Your brokers hold ${qty(rec.held, rec)}; Yahoo shows ${qty(rec.yahooQty, rec)}${Math.abs(rec.yahooAdj - rec.yahooQty) > EPS ? ` (${qty(rec.yahooAdj, rec)} after splits)` : ''}, so ${qty(Math.abs(rec.delta), rec)} ${rec.delta > 0 ? 'more' : 'fewer'} at your brokers.`;
+      case 'sold': return rec.yahooQty < 0 ? `Yahoo has the sale of ${qty(-rec.yahooQty, rec)} but not the buys before it.` : `Sold at ${rec.brokers.join(', ')}; Yahoo still shows ${qty(rec.yahooQty, rec)}.`;
+      case 'missing': return `${qty(rec.held, rec)} held at ${at}, in no Yahoo portfolio.`;
+      case 'nobroker': return `Yahoo shows ${qty(rec.yahooQty, rec)}, but no broker file you loaded has it${brokerHint(rec)}.`;
+      case 'moved': return `${rec.move.type === 'rename' ? 'Renamed' : 'Merged'} into ${rec.move.to} on ${day(rec.move.date)}${rec.move.num ? ` at ${rec.move.num}:${rec.move.den}` : ''}. Yahoo still lists ${qty(rec.yahooQty, rec)} under the old ticker.`;
       default: return '';
     }
   }
@@ -75,13 +82,13 @@ export function bucketsView(r, kit) {
     const how = l => (l.items?.[0]?.how ? ` from a ${l.items[0].how}` : '');
     const brokers = l => [...new Set(l.items.map(x => x.broker).filter(Boolean))].join(', ');
     const items = [
-      cap(L.buys.missing, l => `<li><b>Add to Yahoo:</b> ${qty(l.qty)} ${how(l) ? `got${how(l)}` : `bought at ${price(l.price, cur)}`} on ${day(l.date)}${brokers(l) ? `, ${A.esc(brokers(l))}` : ''}</li>`),
-      cap(L.sells.missing, l => `<li><b>Record the sale:</b> ${qty(l.qty)} ${l.items[0]?.how === 'out' ? 'moved out' : `sold at ${price(l.price, cur)}`} on ${day(l.date)}${brokers(l) ? `, ${A.esc(brokers(l))}` : ''}</li>`),
-      cap(L.buys.extra, l => `<li><b>${l.items.some(x => /\byes\b/i.test(x.comment)) ? 'Bought at Yes Securities, no transfer of it at your brokers:' : 'Not at your brokers:'}</b> Yahoo lot of ${qty(l.qty)} at ${price(l.price, cur)} on ${day(l.date)} in ${A.esc([...new Set(l.items.map(x => x.bucketName))].join(', '))}${l.items[0]?.comment ? ` (“${A.esc(l.items[0].comment)}”)` : ''}</li>`),
-      cap(L.sells.extra, l => `<li><b>No broker sale:</b> Yahoo sale of ${qty(l.qty)} on ${day(l.date)} in ${A.esc([...new Set(l.items.map(x => x.bucketName))].join(', '))}</li>`),
+      cap(L.buys.missing, l => `<li><b>Add to Yahoo:</b> ${qty(l.qty, rec)} ${how(l) ? `got${how(l)}` : `bought at ${price(l.price, cur)}`} on ${day(l.date)}${brokers(l) ? `, ${A.esc(brokers(l))}` : ''}</li>`),
+      cap(L.sells.missing, l => `<li><b>Record the sale:</b> ${qty(l.qty, rec)} ${l.items[0]?.how === 'out' ? 'moved out' : `sold at ${price(l.price, cur)}`} on ${day(l.date)}${brokers(l) ? `, ${A.esc(brokers(l))}` : ''}</li>`),
+      cap(L.buys.extra, l => `<li><b>${l.items.some(x => /\byes\b/i.test(x.comment)) ? 'Bought at Yes Securities, no transfer of it at your brokers:' : 'Not at your brokers:'}</b> Yahoo lot of ${qty(l.qty, rec)} at ${price(l.price, cur)} on ${day(l.date)} in ${A.esc([...new Set(l.items.map(x => x.bucketName))].join(', '))}${l.items[0]?.comment ? ` (“${A.esc(l.items[0].comment)}”)` : ''}</li>`),
+      cap(L.sells.extra, l => `<li><b>No broker sale:</b> Yahoo sale of ${qty(l.qty, rec)} on ${day(l.date)} in ${A.esc([...new Set(l.items.map(x => x.bucketName))].join(', '))}</li>`),
     ].join('');
     const trips = L.roundTrips?.length ? `<li class="muted">${A.plural(L.roundTrips.length, 'round trip')} bought and sold within three months, not in Yahoo, left out as they don't change what you hold.</li>` : '';
-    const moved = (L.moved ?? []).map(([tr, from]) => `<li class="muted">Moved from Yes Securities: ${qty(tr.qty)} entered as a broker transfer on ${day(tr.date)} at ${A.esc(brokers(tr))}, matching Yahoo's ${from.map(l => `${qty(l.qty)} on ${day(l.date)}`).join(' and ')}.</li>`).join('');
+    const moved = (L.moved ?? []).map(([tr, from]) => `<li class="muted">Moved from Yes Securities: ${qty(tr.qty, rec)} entered as a broker transfer on ${day(tr.date)} at ${A.esc(brokers(tr))}, matching Yahoo's ${from.map(l => `${qty(l.qty, rec)} on ${day(l.date)}`).join(' and ')}.</li>`).join('');
     return items || trips || moved ? `<ul class="yb-lots">${items}${moved}${trips}</ul>` : '';
   }
 
@@ -109,7 +116,8 @@ export function bucketsView(r, kit) {
         // one exported from Yahoo after you imported the fixes, starts afresh.
         const old = A.S.yahooBuckets.find(b => b.id === id);
         const same = old && JSON.stringify(old.rows.map(r => [r.symbol, r.date, r.qty, r.side])) === JSON.stringify(rows.map(r => [r.symbol, r.date, r.qty, r.side]));
-        const rec = { id, folder, name, head, raw, rows, added: same ? old.added ?? [] : [], removed: same ? old.removed ?? [] : [], loadedAt: Date.now() };
+        const prev = old ?? A.S.yahooBuckets.find(b => b.name === name);
+        const rec = { id, folder, name, head, raw, rows, added: same ? old.added ?? [] : [], removed: same ? old.removed ?? [] : [], ...(prev?.mode ? { mode: prev.mode } : {}), loadedAt: Date.now() };
         A.S.yahooBuckets = [...A.S.yahooBuckets.filter(b => b.id !== rec.id), rec];
         await db.put('yahooBuckets', rec);
         saved.push(rec);
@@ -138,14 +146,15 @@ export function bucketsView(r, kit) {
   // broker: a buy or sale goes to the broker whose trade it matches, a split row
   // follows the lots it grew, and the rest fill what each broker still holds.
   const rb = rowBrokers(recon);
-  const NONE = 'Not at your brokers';
+  const NONE = 'Not at your brokers', OUT = 'Not reconciled';
+  const last = x => (x === OUT ? 2 : x === NONE ? 1 : 0);
   const sumOf = (list, k) => list.reduce((n, h) => n + (h[k] ?? 0), 0);
   const byBroker = b => [...bucketByBroker(b, recon, rb)]
-    .map(([broker, list]) => { const open = list.filter(h => h.qty > EPS); return { broker: broker || NONE, holdings: open, cost: sumOf(open, 'cost'), value: sumOf(open, 'value'), shown: sumOf(open, 'shown') }; })
+    .map(([broker, list]) => { const open = list.filter(h => h.qty > EPS); return { broker: broker === LEFT_OUT ? OUT : broker || NONE, holdings: open, cost: sumOf(open, 'cost'), value: sumOf(open, 'value'), shown: sumOf(open, 'shown') }; })
     .filter(x => x.holdings.length)
-    .sort((a, b) => (a.broker === NONE) - (b.broker === NONE) || b.value - a.value);
+    .sort((a, b) => last(a.broker) - last(b.broker) || b.value - a.value);
   const brokerPath = name => `${HOME}/~broker/${encodeURIComponent(name)}`;
-  const issuesIn = b => holdingsOf.get(b.id).filter(h => h.rec && !['ok', 'closed'].includes(h.rec.status) && Math.abs(h.qty) > EPS);
+  const issuesIn = b => holdingsOf.get(b.id).filter(h => h.rec && !h.left && !['ok', 'closed'].includes(h.rec.status) && Math.abs(h.qty) > EPS);
   const curOfBucket = b => (holdingsOf.get(b.id).length && holdingsOf.get(b.id).every(h => h.rec?.market === 'US') ? 'USD' : 'INR');
   const totals = b => {
     const cur = curOfBucket(b);
@@ -170,10 +179,12 @@ export function bucketsView(r, kit) {
       const cur = curOf(h.rec);
       const adjusted = Math.abs(h.adj - h.qty) > EPS;
       return `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th>
-        <td class="num">${qty(h.qty)}</td><td class="num">${price(h.avg, cur)}</td><td class="num">${money(h.cost, cur)}</td><td class="num">${price(h.price, cur)}</td>
-        <td class="num">${money(h.shown, cur)}</td><td class="num">${adjusted ? `<b>${qty(h.adj)}</b>` : '<span class="muted">same</span>'}</td><td class="num">${money(h.value, cur)}</td>
-        <td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, cur)}</td><td>${badge(h.rec)}</td></tr>`;
+        <td class="num">${qty(h.qty, h.rec ?? h)}</td><td class="num">${price(h.avg, cur)}</td><td class="num">${money(h.cost, cur)}</td><td class="num">${price(h.price, cur)}</td>
+        <td class="num">${money(h.shown, cur)}</td><td class="num">${adjusted ? `<b>${qty(h.adj, h.rec ?? h)}</b>` : '<span class="muted">same</span>'}</td><td class="num">${money(h.value, cur)}</td>
+        <td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, cur)}</td><td>${h.left ? leftBadge(h.left) : badge(h.rec)}</td></tr>`;
     };
+    const mode = modeOf(bucket);
+    const modeHelp = { full: 'Each buy and sale is matched to your brokers\' trades.', total: 'Only the total of each ticker has to match your brokers; single rows, such as rewards added together, aren\'t checked.', skip: 'Left out of the reconciliation, such as a bucket kept for its history.' };
     A.view.innerHTML = `${kit.hero(bucket.name, [bucket.folder, A.plural(t.count, 'holding')].filter(Boolean).join(' · '), HOME)}
       <div class="scroll"><div class="pay-page pf-page">
         <div class="stats five">
@@ -181,10 +192,11 @@ export function bucketsView(r, kit) {
           ${kit.stat('As Yahoo shows', money(t.shown, t.cur), 'Its quantities at today\'s price')}
           ${kit.stat('Corrected value', money(t.value, t.cur), Math.abs(t.value - t.shown) > 0.5 ? `${money(t.value - t.shown, t.cur)} from splits and bonuses Yahoo hasn't applied` : 'No splits or bonuses missing')}
           ${kit.stat('Gain', money(t.gain, t.cur), pct(t.gainPct), tone(t.gain))}
-          ${kit.stat('To check', String(issues.length), issues.length ? 'Tickers that don\'t match your brokers' : 'Everything matches')}
+          ${kit.stat('To check', mode === 'skip' ? '–' : String(issues.length), mode === 'skip' ? 'Not reconciled' : issues.length ? 'Tickers that don\'t match your brokers' : 'Everything matches')}
         </div>
+        <div class="pf-period-row yb-mode" role="group" aria-label="Reconcile this bucket"><span class="muted small">Reconcile</span>${Object.entries(MODES).map(([k, l]) => `<button class="yb-badge yb-muted" data-act="pf-yb-mode" data-id="${A.esc(bucket.id)}" data-mode="${k}" aria-pressed="${k === mode}">${A.esc(l)}</button>`).join('')}<span class="muted small">${A.esc(modeHelp[mode])}</span></div>
         ${edits ? `<div class="btn-row"><span class="muted small">Includes your fixes: ${[bucket.added?.length && `${A.plural(bucket.added.length, 'row')} added`, bucket.removed?.length && `${A.plural(bucket.removed.length, 'row')} removed`].filter(Boolean).join(', ')}.</span><button class="btn sm" data-act="pf-yb-export-one" data-id="${A.esc(bucket.id)}">${icon('download')}<span>Download corrected CSV</span></button><a class="btn sm" href="${HOME}/~fix">${icon('check')}<span>Fix Yahoo</span></a></div>` : ''}
-        ${byBroker(bucket).map(g => { const gain = g.value - g.cost; return `<section class="panel"><h2><a href="${brokerPath(g.broker)}">${A.esc(g.broker)}</a> · ${A.plural(g.holdings.length, 'holding')}</h2>
+        ${byBroker(bucket).map(g => { const gain = g.value - g.cost; return `<section class="panel"><h2>${g.broker === OUT ? A.esc(g.broker) : `<a href="${brokerPath(g.broker)}">${A.esc(g.broker)}</a>`} · ${A.plural(g.holdings.length, 'holding')}</h2>
           <p class="muted small yb-grid-sum">Cost ${money(g.cost, t.cur)} · As Yahoo shows ${money(g.shown, t.cur)} · Value ${money(g.value, t.cur)} · Gain <span class="${tone(gain)}">${money(gain, t.cur)}${g.cost > 0 ? ` (${pct(gain / g.cost * 100)})` : ''}</span></p>
           <div class="holdings-wrap"><table class="holdings pf-summary yb-table">
             <thead><tr><th>Ticker</th><th class="num">Qty in Yahoo</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">As Yahoo shows</th><th class="num">Should show</th><th class="num">Value</th><th class="num">Gain</th><th>Status</th></tr></thead>
@@ -267,11 +279,58 @@ export function bucketsView(r, kit) {
         ${parts.map(({ b, t, x }) => `<section class="panel"><h2><a href="${bucketPath(b)}">${A.esc(b.name)}</a> <span class="muted small">${A.esc(b.folder)} · cost ${money(x.cost, t.cur)} · value ${money(x.value, t.cur)}</span></h2>
           <div class="holdings-wrap"><table class="holdings pf-summary yb-table">
             <thead><tr><th>Ticker</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">Value</th><th class="num">Gain</th></tr></thead>
-            <tbody>${x.holdings.map(h => `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th><td class="num">${qty(h.adj)}</td><td class="num">${price(h.avg, t.cur)}</td><td class="num">${money(h.cost, t.cur)}</td><td class="num">${price(h.price, t.cur)}</td><td class="num">${money(h.value, t.cur)}</td><td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, t.cur)}</td></tr>`).join('')}</tbody>
+            <tbody>${x.holdings.map(h => `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th><td class="num">${qty(h.adj, h.rec ?? h)}</td><td class="num">${price(h.avg, t.cur)}</td><td class="num">${money(h.cost, t.cur)}</td><td class="num">${price(h.price, t.cur)}</td><td class="num">${money(h.value, t.cur)}</td><td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, t.cur)}</td></tr>`).join('')}</tbody>
           </table></div></section>`).join('') || '<p class="muted">Nothing in your buckets is held here.</p>'}
       </div></div>`;
     return bind();
   }
+
+  // Lots Yahoo has on another day than the broker, and free credits compared by total.
+  const datePanel = () => {
+    const all = lotDates(recon);
+    if (!all.length) return '';
+    // Dates within the tolerance you pick count as the same day.
+    const tol = Math.min(5, Math.max(0, Number(A.ls.get('ybDateTol', 1)) || 0));
+    const list = all.filter(x => Math.abs(x.days) > tol);
+    const within = all.length - list.length;
+    const pick = `<div class="pf-period-row yb-mode" role="group" aria-label="Date tolerance"><span class="muted small">Tolerance</span>${[0, 1, 2, 3, 4, 5].map(n => `<button class="yb-badge yb-muted" data-act="pf-yb-datetol" data-days="${n}" aria-pressed="${n === tol}">${n ? `±${n} day${n === 1 ? '' : 's'}` : 'None'}</button>`).join('')}</div>`;
+    const note = tol ? `${A.plural(within, 'trade')} within ±${tol} day${tol === 1 ? '' : 's'}, such as one entered on its settlement day, ${within === 1 ? 'is' : 'are'} left out.` : 'Every date difference is shown.';
+    const tr = x => `<tr><th scope="row"><span class="yb-sym">${A.esc(x.symbol)}</span></th><td>${x.side === 'sell' ? 'Sale' : 'Buy'}</td><td class="num">${qty(x.qty, x)}</td><td>${day(x.yahooDate)}</td><td>${day(x.brokerDate)}</td>
+      <td class="num ${Math.abs(x.days) > 5 ? 'down' : 'muted'}">${x.days > 0 ? '+' : ''}${x.days}</td><td>${A.esc(x.buckets.join(', '))}</td><td>${A.esc(x.brokers.join(', '))}</td></tr>`;
+    return `<section class="panel"><details class="pf-details"${list.length ? ' open' : ''}><summary>Dates that differ · ${list.length}${tol ? ` <span class="muted small">beyond ±${tol} day${tol === 1 ? '' : 's'}, of ${all.length}</span>` : ''}</summary>
+      ${pick}
+      <p class="muted small chart-note">Buys and sales in your buckets that match a broker trade on quantity but carry another date. ${note} The quantities still reconcile; correct the date in Yahoo if you want them to line up. Days is the broker's date less Yahoo's.</p>
+      ${list.length ? `<div class="holdings-wrap"><table class="holdings lots yb-recon">
+        <thead><tr><th>Ticker</th><th>Side</th><th class="num">Qty</th><th>In Yahoo</th><th>At broker</th><th class="num">Days</th><th>Bucket</th><th>Broker</th></tr></thead>
+        <tbody>${list.sort((a, b) => Math.abs(b.days) - Math.abs(a.days) || a.symbol.localeCompare(b.symbol)).map(tr).join('')}</tbody></table></div>` : '<p class="muted">No dates differ by more than that.</p>'}</details></section>`;
+  };
+  const creditPanel = () => {
+    const list = creditTotals(recon);
+    if (!list.length) return '';
+    const off = list.filter(x => !x.matches).length;
+    const credited = x => (x.broker.n ? `${A.plural(x.broker.n, 'credit')}, ${day(x.broker.first)}${x.broker.last !== x.broker.first ? ` to ${day(x.broker.last)}` : ''} · ${A.esc(x.broker.brokers.join(', '))}` : '<span class="muted">none</span>');
+    const rows = x => x.yahoo.rows.map(r => `${qty(r.qty, x)} on ${day(r.date)} in ${A.esc(r.bucket)}`).join('<br>') || '<span class="muted">none</span>';
+    const status = x => (x.matches ? '<span class="yb-badge yb-up">Matches</span>'
+      : `<span class="yb-badge yb-warn" title="${A.esc(x.diff > 0 ? 'Your brokers credited more than Yahoo has as credits.' : 'Yahoo has more as credits than your brokers credited; a bought lot may be counted in with them.')}">${x.diff > 0 ? 'More at brokers' : 'More in Yahoo'}</span>`);
+    const tr = x => `<tr><th scope="row"><span class="yb-sym">${A.esc(x.symbol)}</span></th><td class="num">${qty(x.broker.qty, x)}</td><td>${credited(x)}</td>
+      <td class="num">${qty(x.yahoo.qty, x)}</td><td>${rows(x)}</td><td class="num ${x.matches ? '' : tone(x.diff)}">${x.matches ? '' : qty(x.diff, x)}</td><td>${status(x)}</td></tr>`;
+    return `<section class="panel"><h2>Rewards and credits · ${list.length}</h2>
+      <p class="muted small chart-note">Coins or units credited at no cost, such as rewards and earn interest, are often added to Yahoo as one row on any date, so they are compared by their totals. ${off ? `${off} ${off === 1 ? "doesn't" : "don't"} add up.` : 'All add up.'}</p>
+      <div class="holdings-wrap"><table class="holdings lots yb-recon">
+        <thead><tr><th>Ticker</th><th class="num">At brokers</th><th>Credited</th><th class="num">In Yahoo</th><th>Yahoo rows</th><th class="num">Difference</th><th>Status</th></tr></thead>
+        <tbody>${list.map(tr).join('')}</tbody></table></div></section>`;
+  };
+  const leftOut = () => [
+    recon.closedHeld?.length ? `<section class="panel"><h2>Closed in Yahoo · ${recon.closedHeld.length}</h2><p class="muted small chart-note">Positions your buckets show as sold in full. They count as closed, so what a broker still holds of them isn't checked.</p>
+      <ul class="yb-issues">${recon.closedHeld.map(x => `<li><b>${A.esc(x.symbol)}</b> <span class="muted small">in ${A.esc(x.buckets.join(', '))}; ${qty(x.held, x)} still at ${A.esc(x.heldAt.join(', '))}</span></li>`).join('')}</ul></section>` : '',
+    recon.ignoredHeld?.length ? `<section class="panel"><h2>Ignored at your brokers · ${recon.ignoredHeld.length}</h2><p class="muted small chart-note">Holdings you chose to leave out, such as coins credited to you that you never bought.</p>
+      <ul class="yb-issues">${recon.ignoredHeld.map(x => `<li><b>${A.esc(x.symbol)}</b> <span class="muted small">${qty(x.held, x)} at ${A.esc(x.broker)}</span> <button class="btn sm" data-act="pf-yb-unignore" data-symbol="${A.esc(x.symbol)}" data-account="${A.esc(x.accountId)}">${icon('restore')}<span>Check it again</span></button></li>`).join('')}</ul></section>` : '',
+    recon.ignored?.length ? `<section class="panel"><h2>Ignored · ${recon.ignored.length}</h2><p class="muted small chart-note">Old entries Yahoo has no current price for, such as delisted, merged or renamed shares. They stay in your buckets but are left out of the reconciliation.</p>
+      <ul class="yb-issues">${recon.ignored.map(x => `<li><b>${A.esc(x.symbol)}</b> <span class="muted small">in ${A.esc(x.buckets.join(', '))}</span></li>`).join('')}</ul></section>` : '',
+    buckets.some(b => modeOf(b) !== 'full') ? `<section class="panel"><h2>How buckets are reconciled</h2><p class="muted small chart-note">Set on each bucket's page. Every other bucket is matched transaction by transaction.</p>
+      <ul class="yb-issues">${buckets.filter(b => modeOf(b) !== 'full').map(b => `<li><a href="${bucketPath(b)}"><b>${A.esc(b.name)}</b></a> ${A.esc(MODES[modeOf(b)])}</li>`).join('')}</ul>
+      ${recon.skipped?.length ? `<p class="muted small">Held at your brokers but only in buckets you don't reconcile, so not checked: ${recon.skipped.map(x => `${A.esc(x.symbol)}${x.held > EPS ? ` (${qty(x.held, x)} at ${A.esc(x.heldAt.join(', '))})` : ''}`).join(', ')}.</p>` : ''}</section>` : '',
+  ].join('');
 
   /* ---------- reconciliation ---------- */
   const groups = [
@@ -287,10 +346,10 @@ export function bucketsView(r, kit) {
     const reconRow = rec => {
       const cur = curOf(rec);
       return `<tr><th scope="row"><span class="yb-sym">${A.esc(rec.symbol)}</span>${rec.name ? `<span class="muted small yb-name">${A.esc(rec.name)}</span>` : ''}${rec.yahooSymbols.length && rec.yahooSymbols[0] !== rec.symbol ? `<span class="muted small yb-name">Yahoo: ${A.esc(rec.yahooSymbols.join(', '))}</span>` : ''}</th>
-        <td class="num">${qty(rec.yahooQty)}</td><td class="num">${qty(rec.held)}</td><td class="num ${tone(rec.delta)}">${rec.status === 'missing' || rec.status === 'nobroker' ? '' : qty(rec.delta)}</td>
+        <td class="num">${qty(rec.yahooQty, rec)}</td><td class="num">${qty(rec.held, rec)}</td><td class="num ${tone(rec.delta)}">${rec.status === 'missing' || rec.status === 'nobroker' ? '' : qty(rec.delta, rec)}</td>
         <td class="num">${rec.price != null && Math.abs(rec.delta) > EPS && !['nobroker', 'moved'].includes(rec.status) ? money(Math.abs(rec.delta) * rec.price, cur) : ''}</td>
         <td>${A.esc(rec.buckets.join(', ')) || '<span class="muted">none</span>'}</td>
-        <td>${A.esc(describe(rec))}${lotLines(rec)}</td></tr>`;
+        <td>${A.esc(describe(rec))}${lotLines(rec)}${rec.status === 'missing' ? `<div><button class="btn sm" data-act="pf-yb-ignore" data-symbol="${A.esc(rec.symbol)}" data-brokers="${A.esc(rec.heldAt.join('|'))}">${icon('eye')}<span>Ignore at ${A.esc(rec.heldAt.join(', '))}</span></button></div>` : ''}</td></tr>`;
     };
     A.view.innerHTML = `${kit.hero('Yahoo reconciliation', 'Every ticker in your buckets against your brokers', HOME)}
       <div class="scroll"><div class="pay-page pf-page">
@@ -304,7 +363,10 @@ export function bucketsView(r, kit) {
         }).join('')}
         ${mapped.length ? `<section class="panel"><h2>Matched by their trades · ${mapped.length}</h2><p class="muted small chart-note">Yahoo knows these by another code, such as a fund's Morningstar ID, so they were paired with your broker holdings whose buys fall on the same days in the same quantities.</p>
           <ul class="yb-issues">${mapped.map(x => `<li>${A.esc(x.mappedFrom.join(', '))} → <b>${A.esc(x.name || x.symbol)}</b></li>`).join('')}</ul></section>` : ''}
-        <p class="muted small chart-note">Quantities are compared across all your buckets and all your brokers together. Broker quantities are today's, after splits, bonuses, mergers and demergers; Yahoo's are as typed, and a bonus or split row you added near its date counts as applied. Intraday trades and coins moved between your own wallets are left out. Lots pair on the same quantity within three days, or six weeks when the date was typed differently.</p>
+        ${creditPanel()}
+        ${datePanel()}
+        ${leftOut()}
+        <p class="muted small chart-note">Quantities are compared across all your buckets and all your brokers together. A bucket reconciled by total shares only has to match in total. Broker quantities are today's, after splits, bonuses, mergers and demergers; Yahoo's are as typed, and a bonus or split row you added near its date counts as applied. Intraday trades and coins moved between your own wallets are left out. Lots pair on the same quantity within three days, or six weeks when the date was typed differently.</p>
       </div></div>`;
     return bind();
   }
@@ -324,7 +386,7 @@ export function bucketsView(r, kit) {
     e.buckets.add(b.id);
     brokerTotals.set(x.broker, e);
   }
-  const brokerList = [...brokerTotals.values()].sort((a, b) => (a.broker === NONE) - (b.broker === NONE) || b.value - a.value);
+  const brokerList = [...brokerTotals.values()].sort((a, b) => last(a.broker) - last(b.broker) || b.value - a.value);
   const brokerSum = brokerList.reduce((n, x) => n + x.value, 0);
   const brokerPanel = brokerList.length ? `<section class="panel"><h2>By broker</h2>
     <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
@@ -346,9 +408,10 @@ export function bucketsView(r, kit) {
       ${folders.map(f => `<section class="panel"><h2>${A.esc(f || 'Portfolios')}</h2>
         <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
           <thead><tr><th>Portfolio</th><th class="num">Holdings</th><th class="num">Cost</th><th class="num">As Yahoo shows</th><th class="num">Corrected value</th><th class="num">Gain</th><th class="num">Gain %</th><th>Held at</th><th class="num">To check</th></tr></thead>
-          <tbody>${all.filter(x => x.b.folder === f).map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a></th><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
-            <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="yb-held-at">${brokersOf.get(b.id).map(x => `<span class="yb-held${x.broker === NONE ? ' yb-held-none' : ''}">${A.esc(x.broker)}</span>`).join('')}</td><td class="num">${issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
+          <tbody>${all.filter(x => x.b.folder === f).map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a>${modeBadge(b)}</th><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
+            <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="yb-held-at">${brokersOf.get(b.id).map(x => `<span class="yb-held${x.broker === NONE ? ' yb-held-none' : ''}">${A.esc(x.broker)}</span>`).join('')}</td><td class="num">${modeOf(b) === 'skip' ? '<span class="muted">–</span>' : issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
         </table></div></section>`).join('')}
+      ${leftOut()}
       <p class="muted small chart-note">Each bucket is one Yahoo portfolio, named by its file, in the order Yahoo would list them. Cost and As Yahoo shows use Yahoo's own quantities, so they line up with its screen; Corrected value applies the splits and bonuses Yahoo leaves out. Prices are your Portfolio's, or Yahoo's from the file for tickers you no longer hold. US buckets are in dollars.</p>
     </div></div>`;
   bind();
@@ -368,6 +431,29 @@ export async function bucketsAction(b, A, sources) {
       A.S.yahooBuckets = [];
       A.markDirty();
       return A.refresh();
+    }
+    case 'pf-yb-ignore': case 'pf-yb-unignore': {
+      // The choice is kept on the broker account, so it holds when buckets are reloaded.
+      const names = (b.dataset.brokers ?? '').split('|');
+      const sym = b.dataset.symbol;
+      const accts = A.S.brokerAccounts.filter(a => (act === 'pf-yb-ignore' ? names.includes(a.name) : a.id === b.dataset.account));
+      for (const a of accts) {
+        const list = new Set(a.bucketIgnore ?? []);
+        if (act === 'pf-yb-ignore') list.add(sym); else list.delete(sym);
+        a.bucketIgnore = [...list];
+        if (!a.bucketIgnore.length) delete a.bucketIgnore;
+        a.updatedAt = Date.now();
+        await db.put('brokerAccounts', a);
+      }
+      A.markDirty();
+      return A.refresh();
+    }
+    case 'pf-yb-datetol': A.ls.set('ybDateTol', Number(b.dataset.days) || 0); return A.refresh();
+    case 'pf-yb-mode': {
+      const x = all().find(y => y.id === b.dataset.id);
+      if (!x || !MODES[b.dataset.mode]) return;
+      if (b.dataset.mode === 'full') delete x.mode; else x.mode = b.dataset.mode;
+      return save([x]);
     }
     case 'pf-yb-auto': {
       // A fix can bring others to light, such as a buy once a split is in, so this

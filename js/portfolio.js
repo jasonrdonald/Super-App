@@ -496,6 +496,8 @@ export function cleanAccount(x) {
     id: x.id, name: text(x.name, 80) || 'Broker account', broker: text(x.broker, 80) || 'Other',
     kind: ['stock', 'mf', 'crypto'].includes(x.kind) ? x.kind : 'stock', clientId: text(x.clientId, 40),
     currency: x.currency === 'USD' ? 'USD' : 'INR',
+    // Tickers this account holds that the bucket reconciliation leaves out.
+    ...(Array.isArray(x.bucketIgnore) && x.bucketIgnore.length ? { bucketIgnore: [...new Set(x.bucketIgnore.map(s => text(s, 120)).filter(Boolean))].slice(0, 100) } : {}),
     createdAt: finite(x.createdAt, t), updatedAt: finite(x.updatedAt, t),
   };
 }
