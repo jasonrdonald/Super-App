@@ -636,6 +636,13 @@ const MARKET_GROUPS = [
   { id: 'crypto', label: 'Crypto' },
 ];
 
+// A small flag, or a coin for crypto, drawn inline so it looks the same everywhere.
+const MARKET_MARK = {
+  in: '<svg class="pf-flag" viewBox="0 0 18 12" aria-hidden="true"><rect width="18" height="4" fill="#FF9933"/><rect y="4" width="18" height="4" fill="#fff"/><rect y="8" width="18" height="4" fill="#138808"/><circle cx="9" cy="6" r="1.5" fill="none" stroke="#000080" stroke-width=".6"/></svg>',
+  us: '<svg class="pf-flag" viewBox="0 0 18 12" aria-hidden="true"><rect width="18" height="12" fill="#fff"/><path d="M0 0h18M0 1.85h18M0 3.7h18M0 5.55h18M0 7.4h18M0 9.25h18M0 11.1h18" stroke="#B22234" stroke-width=".92" transform="translate(0 .46)"/><rect width="8" height="6.5" fill="#3C3B6E"/></svg>',
+  crypto: '<svg class="pf-flag pf-coin" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5.6" fill="#F7931A"/><text x="6" y="8.6" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" font-family="system-ui,sans-serif">₿</text></svg>',
+};
+
 function tickerStrip(markets) {
   const k = changePeriod();
   const list = MARKET_TICKERS.filter(x => !markets || markets.includes(x.market));
@@ -646,12 +653,29 @@ function tickerStrip(markets) {
     const m = A.S.market.find(r => r.symbol === tickerKey(x.id));
     const p = !m ? null : k === '1d' ? m.changePct : k === 'all' && m.perf?.all == null && m.allStart > 0 && m.price ? (m.price / m.allStart - 1) * 100 : m.perf?.[k];
     const value = m?.price == null ? '–' : x.market === 'crypto' ? `₹${rupees.format(m.price)}` : level.format(m.price);
-    return `<div class="pf-ticker" title="${A.esc(x.name)}"><span class="pf-ticker-name">${A.esc(x.short ?? x.name)}</span><span class="pf-ticker-value">${value}</span>
+    const where = MARKET_GROUPS.find(g => g.id === x.market)?.label ?? '';
+    return `<div class="pf-ticker pf-mk-${x.market}" title="${A.esc(x.name)} · ${where}"><span class="pf-ticker-name">${MARKET_MARK[x.market] ?? ''}<span>${A.esc(x.short ?? x.name)}</span></span><span class="pf-ticker-value">${value}</span>
       <span class="pf-ticker-change ${tone(p)}">${p == null ? (m ? `No ${PERIOD_LABELS[k]} yet` : 'Not loaded') : bigPct(p)}</span></div>`;
   };
   // Each market in its own row, under its name when more than one shows.
   const groups = MARKET_GROUPS.map(g => ({ ...g, items: list.filter(x => x.market === g.id) })).filter(g => g.items.length);
-  const rows = groups.map(g => `${groups.length > 1 ? `<h3 class="pf-ticker-group">${g.label}</h3>` : ''}<div class="pf-ticker-row">${g.items.map(card).join('')}</div>`).join('');
+  // Each row rolls as a marquee: the cards twice over, so the loop is seamless,
+  // the copy hidden from screen readers. It pauses under the pointer or focus,
+  // and stands still when you ask for reduced motion.
+  // A short row repeats its cards until a set is wide enough to fill the screen,
+  // and the time grows with the set, so every row rolls at the same pace.
+  const marquee = items => {
+    // The first chip of each market starts a group, set apart by a wider gap.
+    const one = items.map((x, i) => card(x).replace('class="pf-ticker ', `class="pf-ticker${i && items[i - 1].market !== x.market || (i === 0 && items.at(-1).market !== x.market) ? ' pf-mk-first' : ''} `)).join('');
+    const times = Math.max(1, Math.ceil(16 / items.length));
+    const extra = one.replace(/<div class="pf-ticker\b/g, '<div aria-hidden="true" class="pf-ticker');
+    const set = one + extra.repeat(times - 1);
+    return `<div class="pf-ticker-row pf-marquee" style="--mq-time:${items.length * times * 9}s"><div class="pf-marquee-track">
+      <div class="pf-marquee-set">${set}</div><div class="pf-marquee-set" aria-hidden="true">${extra.repeat(times)}</div></div></div>`;
+  };
+  // All markets roll together in one marquee, India first, then US, then crypto.
+  // Only rolls when it shows more than one market; a broker's own market stays still.
+  const rows = groups.length > 1 ? marquee(groups.flatMap(g => g.items)) : `<div class="pf-ticker-row">${groups[0].items.map(card).join('')}</div>`;
   const at = A.ls.get('pfTickersAt', 0);
   const title = groups.length === 1 ? groups[0].label : 'Markets';
   const span = k === 'all' ? 'All, since launch' : PERIOD_LABELS[k];
