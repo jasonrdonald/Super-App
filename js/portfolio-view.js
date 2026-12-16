@@ -15,6 +15,7 @@ import { logImport, IMPORT_CATEGORIES, daysSince } from './import-log.js';
 import { tickerFor, companyPart } from './tickers.js';
 import { SOURCES, DATA_POINTS, BACKUP_FILES, BACKUP_CONTENTS, BACKUP_LEAVES_OUT, BACKUP_NEEDS_NOTHING } from './disclosures.js';
 import { bucketsView, bucketsAction } from './buckets-view.js';
+import { reconcileBuckets, rowBrokers, bucketByBroker, LEFT_OUT } from './yahoo.js';
 import { GROUPINGS, setIndexMembers, bandOf, orderBands, RATING_SCALES, momentumRating, growthRating, valuationRating, profitabilityRating, verdictRating } from './ratings.js';
 
 const KINDS = { stock: 'Stocks', mf: 'Mutual funds', crypto: 'Crypto' };
@@ -2785,7 +2786,7 @@ function drawGrowth() {
 
 /* ---------- performance ---------- */
 
-const PERF_GROUPS = { type: 'Instrument type', cap: 'Market cap', sector: 'Sector' };
+const PERF_GROUPS = { type: 'Instrument type', cap: 'Market cap', sector: 'Sector', bucket: 'Yahoo bucket' };
 const INDIA_INDICES = ['nifty50', 'next50', 'mid150'];
 const US_INDICES = ['nasdaq100', 'sp500'];
 const perfGroup = () => { const key = A.ls.get('pfPerfGroup', 'type'); return PERF_GROUPS[key] ? key : 'type'; };
@@ -2798,6 +2799,60 @@ function perfType(account, line) {
   if (isUsd(account)) return fund ? 'US MF' : 'US stocks';
   if (fund && /\b(nasdaq|s\s*(&|and)\s*p\s*500|u\.?\s?s\.?|american?)(?=\W|$)/i.test(`${line.symbol} ${line.name}`)) return 'US MF';
   return line.mutualFund ? 'Mutual funds' : 'Indian stocks';
+}
+
+// Grouping by Yahoo bucket: each broker holding is split across the buckets that hold
+// it at that broker, by the shares each has of it today, or for a holding sold in full
+// by the shares each bought. What no bucket covers stays as its own group.
+const NO_BUCKET = 'Not in a bucket';
+const lineMarket = (account, line) => (isUsd(account) ? 'US' : account.kind === 'crypto' ? 'CR' : account.kind === 'mf' || line.mutualFund ? 'MF' : 'IN');
+
+function bucketShares() {
+  const buckets = A.S.yahooBuckets ?? [];
+  if (!buckets.length) return null;
+  const recon = reconcileBuckets(buckets, bucketSources());
+  const rb = rowBrokers(recon);
+  // Buckets sharing a name across folders keep the folder in theirs.
+  const dup = new Set(buckets.filter((b, i) => buckets.some((c, j) => j !== i && c.name === b.name)).map(b => b.name));
+  const out = new Map();
+  for (const b of buckets) {
+    const name = dup.has(b.name) ? `${b.name} (${b.folder})` : b.name;
+    for (const [broker, list] of bucketByBroker(b, recon, rb)) for (const h of list) {
+      const k = `${broker}|${h.key}`;
+      out.set(k, [...(out.get(k) ?? []), { bucket: name, qty: Math.max(h.adj, 0), bought: h.bought }]);
+    }
+  }
+  return out;
+}
+
+function scaleLine(line, w) {
+  if (Math.abs(w - 1) < 1e-9) return line;
+  const out = { ...line, qty: line.qty * w };
+  for (const key of MONEY_FIELDS) if (out[key] != null) out[key] *= w;
+  out.flows = (line.flows ?? []).map(f => ({ ...f, amount: f.amount * w }));
+  delete out.changes;
+  return out;
+}
+
+function splitByBucket(rows, shares) {
+  return rows.flatMap(l => {
+    const key = `${lineMarket(l.account, l)}:${l.symbol}`;
+    const parts = [...(shares?.get(`${l.account.name}|${key}`) ?? []), ...(shares?.get(`${LEFT_OUT}|${key}`) ?? [])];
+    const open = l.qty > EPS;
+    let w = parts.map(p => ({ name: p.bucket, w: open ? p.qty / l.qty : p.bought })).filter(p => p.w > EPS);
+    const total = w.reduce((n, p) => n + p.w, 0);
+    if (!open || total > 1) w = total ? w.map(p => ({ ...p, w: p.w / total })) : [];
+    const rest = 1 - w.reduce((n, p) => n + p.w, 0);
+    if (rest > 1e-4) w.push({ name: NO_BUCKET, w: rest });
+    return w.map(p => ({ ...scaleLine(l, p.w), bucket: p.name }));
+  });
+}
+
+// Buckets largest first by value, with what no bucket covers last.
+function byBucket(list) {
+  const groups = Object.entries(Object.groupBy(list, l => l.bucket));
+  const worth = g => g[1].reduce((n, l) => n + (l.value ?? 0), 0);
+  return groups.sort((a, b) => (a[0] === NO_BUCKET) - (b[0] === NO_BUCKET) || worth(b) - worth(a));
 }
 
 // An index's level on a date, read between that month's open and close.
@@ -2961,9 +3016,49 @@ function drawHistogram(box, { bins, edges }) {
   box.onpointerleave = () => { tip.hidden = true; };
 }
 
+// One bar a group for its XIRR, from a zero line, with a tick where the same money in
+// the group's index would be.
+function drawBars(box, { bars }) {
+  const w = box.clientWidth, narrow = w < 560, row = 30;
+  const m = { l: Math.min(narrow ? 120 : 190, w * 0.36), r: 56, t: 6, b: 24 };
+  const h = m.t + m.b + bars.length * row;
+  const vals = bars.flatMap(b => [b.value, b.index ?? 0]);
+  const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  const span = hi - lo || 1;
+  const x = v => m.l + (v - lo) / span * (w - m.l - m.r);
+  const step = span > 80 ? 20 : span > 30 ? 10 : 5;
+  const ticks = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi; t += step) ticks.push(t);
+  const cut = s => (s.length > (narrow ? 16 : 26) ? `${s.slice(0, narrow ? 15 : 25)}…` : s);
+  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+    ${ticks.map(t => `<line class="g-grid" x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${h - m.b}"/><text class="g-axis" x="${x(t)}" y="${h - 8}" text-anchor="middle">${t}%</text>`).join('')}
+    ${bars.map((b, i) => {
+      const y = m.t + i * row, left = x(Math.min(0, b.value)), width = Math.max(Math.abs(x(b.value) - x(0)), 1);
+      return `<text class="g-axis" x="${m.l - 8}" y="${y + row / 2 + 4}" text-anchor="end">${A.esc(cut(b.label))}</text>
+        <rect class="g-bar ${b.value < 0 ? 'loss' : 'up'}" x="${left}" y="${y + 8}" width="${width}" height="${row - 16}" rx="3"/>
+        ${b.index == null ? '' : `<line class="g-bench" x1="${x(b.index)}" x2="${x(b.index)}" y1="${y + 4}" y2="${y + row - 4}"/>`}
+        <text class="g-label" x="${x(Math.max(0, b.value, b.index ?? 0)) + 6}" y="${y + row / 2 + 4}">${b.value.toFixed(1)}%</text>`;
+    }).join('')}
+    <line class="g-zero" x1="${x(0)}" x2="${x(0)}" y1="${m.t}" y2="${h - m.b}"/>
+  </svg><div class="g-tip" hidden></div>`;
+  const tip = box.querySelector('.g-tip');
+  box.onpointermove = e => {
+    const rect = box.getBoundingClientRect();
+    const b = bars[Math.floor((e.clientY - rect.top - m.t) / row)];
+    tip.hidden = !b;
+    if (!b) return;
+    const gap = b.index == null ? null : b.value - b.index;
+    tip.innerHTML = `<strong>${A.esc(b.label)}</strong><span>XIRR ${pct(b.value)}</span>${b.index == null ? '' : `<span>${A.esc(b.indexLabel)} ${pct(b.index)}, ${Math.abs(gap).toFixed(2)} pts ${gap >= 0 ? 'ahead' : 'behind'}</span>`}<span>Value ${money(b.worth)}</span>`;
+    tip.style.left = `${Math.min(Math.max(e.clientX - rect.left - tip.offsetWidth / 2, 0), w - tip.offsetWidth)}px`;
+    tip.style.top = `${e.clientY - rect.top + 14}px`;
+  };
+  box.onpointerleave = () => { tip.hidden = true; };
+}
+
 const drawChart = box => {
   const chart = perfCharts[box.dataset.chart];
-  if (chart?.bins) drawHistogram(box, chart);
+  if (chart?.bars) drawBars(box, chart);
+  else if (chart?.bins) drawHistogram(box, chart);
   else if (chart) drawLines(box, inRange(chart));
 };
 
@@ -3058,8 +3153,28 @@ function performersPanel(rows) {
   </section>`;
 }
 
+// What each grouping's bars are called in a chart title.
+const PERF_BAR_NAMES = { type: 'type', cap: 'market cap', sector: 'sector', bucket: 'bucket' };
+
+// One bar a group, by XIRR, with a tick for the index: the first Indian index, or
+// the S&P 500 for US holdings. Groups named in `noIndex`, such as Debt, get no tick.
+function perfBars(title, groups, indices, noIndex) {
+  const id = indices === US_INDICES ? US_INDICES[1] : indices[0];
+  const bars = groups.map(([name, list]) => {
+    const s = summarizeAll(list);
+    return s.xirr == null ? null : { label: name, value: s.xirr, index: noIndex.includes(name) ? null : benchmarkXirr(list, id), indexLabel: BENCHMARKS[id][0], worth: s.value };
+  }).filter(Boolean).sort((x, y) => y.value - x.value);
+  if (!bars.length) return '';
+  const key = perfGroup();
+  const split = key === 'bucket' ? ' A holding in more than one bucket is split by the shares each bucket has of it at that broker, and its sales and dividends with it.' : '';
+  return `<section class="panel"><h2>${title}: XIRR by ${PERF_BAR_NAMES[key]}</h2>
+    <p class="muted small chart-note">Each bar is a group's annual return; the tick is what the same money, in and out on the same dates, would have made in ${BENCHMARKS[id][0]}.${split}</p>
+    ${chartSlot({ bars })}</section>`;
+}
+
 function perfTable(title, groups, indices, noIndex = [], growth = null, growthNote = '') {
   if (!groups.length) return '';
+  const chart = perfBars(title, groups, indices, noIndex);
   const all = groups.flatMap(([, list]) => list);
   const line = (list, compare) => {
     const s = summarizeAll(list);
@@ -3072,7 +3187,7 @@ function perfTable(title, groups, indices, noIndex = [], growth = null, growthNo
       <td class="num ${tone(s.xirr)}">${pct(s.xirr)}</td>
       ${indices.map(id => (compare ? indexCell(list, id, s.xirr) : '<td class="num">–</td>')).join('')}`;
   };
-  return `<section class="panel"><h2>${title}</h2>
+  return `${chart}<section class="panel"><h2>${title}</h2>
     ${growth ? `<h3 class="g-title">Same money in each index</h3>
       <p class="muted small chart-note">${growthNote}</p>
       <div class="seg pf-assets" role="group" aria-label="Period">${Object.entries(PERF_RANGES).map(([k, label]) => `<button data-range="${k}" aria-pressed="${k === perfRange()}">${label}</button>`).join('')}</div>
@@ -3104,6 +3219,19 @@ function droppedPanel(brokers) {
   </details>`;
 }
 
+// Performance by Yahoo bucket: India and US apart, as each has its own indices, and a
+// chart of every bucket's XIRR against its market's main index on the same money.
+function bucketTables(rows, brokers, growthNote) {
+  const shares = bucketShares();
+  const split = splitByBucket(rows, shares);
+  const isUs = l => l.type.startsWith('US');
+  const india = split.filter(l => !isUs(l)), us = split.filter(isUs);
+  const note = shares ? '' : `<div class="banner">${icon('info')}<span>No Yahoo buckets loaded, so everything shows as ${NO_BUCKET}. Load them under Yahoo buckets.</span></div>`;
+  return [note,
+    perfTable('India', byBucket(india), INDIA_INDICES, [], perfGrowth(rows.filter(l => !isUs(l)), INDIA_INDICES, brokers), growthNote('Indian holdings')),
+    perfTable('US', byBucket(us), US_INDICES, [], perfGrowth(rows.filter(isUs), US_INDICES, brokers), growthNote('US holdings'))];
+}
+
 function performanceReport() {
   const skip = skipResets();
   // Crypto is left out: its gains are taxed the same however long it's held.
@@ -3125,7 +3253,8 @@ function performanceReport() {
   const growthNote = name => `${name}: each index starts from your value on the period's first month, then takes the same money in and out as you did. The dashed Net invested line is the money you put in less what you took out, so anything above it is gain. It differs from Invested in the table, which is what today's holdings cost. Prices are monthly, so 1M runs from the last month-end.${showMarketHistory() ? '' : ' Turn on Past market value in the Timeline report to plot your value month by month.'}`;
   const india = perfGrowth(indian, INDIA_INDICES, brokers);
   const us = perfGrowth(american, US_INDICES, brokers);
-  const tables = key === 'type'
+  const tables = key === 'bucket' ? bucketTables(rows, brokers, growthNote)
+    : key === 'type'
     ? [perfTable('India', byType('Indian stocks', 'Debt', 'Mutual funds'), INDIA_INDICES, ['Debt'], india, growthNote('Indian stocks')), perfTable('US', byType('US stocks', 'US MF'), US_INDICES, [], us, growthNote('US stocks and funds'))]
     : [perfTable('Indian stocks', bands(indian), INDIA_INDICES, [], india, growthNote('Indian stocks')), perfTable('US stocks', bands(american), US_INDICES, [], us, growthNote('US stocks and ETFs'))];
   const s = summarizeAll(rows);

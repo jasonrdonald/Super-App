@@ -4,12 +4,12 @@
 // as published on the demerger. Dates are ex-dates.
 
 export const CORPORATE_ACTIONS = [
-  // ETF unit splits, worked out from the jump in traded prices. Each date is only
-  // known to fall between two trades, which is enough because these pay no dividends.
-  { type: 'split', symbol: 'HNGSNGBEES', date: '2020-11-02', num: 10, den: 1, note: 'ETF unit split, date approximate' },
-  { type: 'split', symbol: 'MON100', date: '2021-06-17', num: 10, den: 1, note: 'ETF unit split, date approximate' },
-  { type: 'split', symbol: 'HDFCGOLD', date: '2023-03-01', num: 100, den: 1, note: 'ETF unit split, date approximate' },
-  { type: 'split', symbol: 'HDFCNIFTY', date: '2023-03-01', num: 10, den: 1, note: 'ETF unit split, date approximate' },
+  // ETF unit splits Yahoo doesn't list, worked out from the jump in traded prices.
+  // Each date is only known to fall between two trades, which is enough because these
+  // pay no dividends. `approx` marks the date as a guess: once Yahoo lists a split of
+  // the same ratio for the ticker, on any date, Yahoo's is used and this one is not.
+  { type: 'split', symbol: 'HDFCGOLD', date: '2023-03-01', num: 100, den: 1, approx: true, note: 'ETF unit split, date approximate' },
+  { type: 'split', symbol: 'HDFCNIFTY', date: '2023-03-01', num: 10, den: 1, approx: true, note: 'ETF unit split, date approximate' },
   { type: 'bonus', symbol: 'BAJFINANCE', date: '2025-06-16', num: 5, den: 1, note: 'Bonus 4:1' },
   { type: 'merger', symbol: 'HDFC', to: 'HDFCBANK', date: '2023-07-13', num: 42, den: 25, note: 'HDFC Ltd merged into HDFC Bank' },
   { type: 'merger', symbol: 'TATAMTRDVR', to: 'TMPV', date: '2024-09-01', num: 7, den: 10, note: 'DVR shares converted to ordinary shares' },

@@ -285,13 +285,16 @@ function cashFlows(p, value) {
 
 /* ---------- holdings ---------- */
 
-// The curated list plus Yahoo's splits. A curated entry wins over a Yahoo one
-// for the same event.
+// The curated list plus Yahoo Finance's splits. A curated entry wins over a Yahoo
+// one for the same event. A curated split with a guessed date (`approx`) gives way
+// to any Yahoo split of the same ratio for that ticker, so it is never counted twice.
 export function allActions(market) {
   const yahoo = market.flatMap(m => (m.splits ?? []).map(s => ({ type: 'split', symbol: m.symbol, date: s.date, num: s.num, den: s.den, note: 'From Yahoo Finance' })));
-  const same = (a, b) => a.symbol === b.symbol && a.date === b.date && a.num === b.num && a.den === b.den;
+  const ratio = (a, b) => a.symbol === b.symbol && a.num === b.num && a.den === b.den;
+  const same = (a, b) => ratio(a, b) && a.date === b.date;
   const real = yahoo.filter(y => !NOT_SPLITS.some(n => n.symbol === y.symbol && n.date === y.date));
-  return [...real.filter(y => !CORPORATE_ACTIONS.some(c => same(c, y))), ...CORPORATE_ACTIONS];
+  const curated = CORPORATE_ACTIONS.filter(c => !(c.approx && real.some(y => ratio(c, y))));
+  return [...real.filter(y => !curated.some(c => same(c, y))), ...curated];
 }
 
 const isWhole = n => Math.abs(n - Math.round(n)) < 1e-3;
