@@ -58,6 +58,41 @@
 /* A chosen section's colour (set from js/sections.js) washes over the neutrals. */
 :root[data-section] { --tint: 7%; }
 
+/* Portfolio: neutral greys with no wash and a soft charcoal dark, lit by a pastel
+   blue accent (set in js/sections.js) on icons and charts. */
+:root[data-section="portfolio"] {
+  --tint: 0%;
+  --bg: #f4f4f5;
+  --surface-2: #ececef;
+  --border: #e2e2e6;
+  --text: #18181b;
+  --muted: #6b6b74;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-section="portfolio"]:not([data-theme="light"]) {
+    --bg: #18181b;
+    --surface: #222226;
+    --surface-2: #2b2b30;
+    --border: #36363d;
+    --text: #ededf0;
+    --muted: #a3a3ac;
+    --on-accent: #111113;
+    --shadow-lg: 0 12px 32px rgb(0 0 0 / .45);
+  }
+}
+:root[data-section="portfolio"][data-theme="dark"] {
+  --bg: #18181b;
+  --surface: #222226;
+  --surface-2: #2b2b30;
+  --border: #36363d;
+  --text: #ededf0;
+  --muted: #a3a3ac;
+  --on-accent: #111113;
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / .45);
+}
+:root[data-section="portfolio"] .btn:not(.primary, .danger) .i,
+:root[data-section="portfolio"] .scroll .icon-btn .i { color: var(--accent); }
+
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
@@ -1105,12 +1140,22 @@ th.num .pf-th { justify-content: flex-end; }
 .pf-ticker-name > span { overflow: hidden; text-overflow: ellipsis; }
 .pf-flag { flex: 0 0 auto; width: 15px; height: 10px; border-radius: 2px; box-shadow: 0 0 0 .5px rgba(0,0,0,.35); }
 .pf-flag.pf-coin { width: 11px; height: 11px; border-radius: 50%; box-shadow: none; }
-/* Each market has its own colour: red for India, blue for the US, amber for crypto. */
+/* Each market has its own pastel, to sit with Portfolio's charcoal and pastel blue:
+   coral for India, the accent's blue for the US, butter for crypto. Light mode takes
+   deeper shades of the same, so they still show on white. */
 .pf-marquee .pf-ticker.pf-mk-first { margin-left: 22px; }
-.pf-ticker.pf-mk-in { --mk: #E5484D; }
-.pf-ticker.pf-mk-us { --mk: #5B7FE0; }
-.pf-ticker.pf-mk-crypto { --mk: #F7B21A; }
-.pf-ticker[class*="pf-mk-"] { border-color: color-mix(in srgb, var(--mk) 45%, var(--border)); background: linear-gradient(180deg, color-mix(in srgb, var(--mk) 12%, var(--surface)), var(--surface) 70%); box-shadow: inset 3px 0 0 var(--mk); }
+.pf-ticker.pf-mk-in { --mk: #e07f76; }
+.pf-ticker.pf-mk-us { --mk: #6f9bd8; }
+.pf-ticker.pf-mk-crypto { --mk: #d9ab45; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pf-ticker.pf-mk-in { --mk: #f2a49c; }
+  :root:not([data-theme="light"]) .pf-ticker.pf-mk-us { --mk: #9cc3f0; }
+  :root:not([data-theme="light"]) .pf-ticker.pf-mk-crypto { --mk: #f0d28a; }
+}
+:root[data-theme="dark"] .pf-ticker.pf-mk-in { --mk: #f2a49c; }
+:root[data-theme="dark"] .pf-ticker.pf-mk-us { --mk: #9cc3f0; }
+:root[data-theme="dark"] .pf-ticker.pf-mk-crypto { --mk: #f0d28a; }
+.pf-ticker[class*="pf-mk-"] { border-color: color-mix(in srgb, var(--mk) 32%, var(--border)); background: linear-gradient(180deg, color-mix(in srgb, var(--mk) 9%, var(--surface)), var(--surface) 75%); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--mk) 85%, var(--surface)); }
 .pf-ticker-value { font-size: .78rem; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pf-ticker-change { font-size: 1.02rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pf-ticker-change:not(.up):not(.down) { color: var(--muted); }
