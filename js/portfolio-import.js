@@ -275,6 +275,60 @@ function zebpayContracts(rows) {
   }));
 }
 
+/* ---------- WazirX: crypto ---------- */
+
+// The yearly Spot Trade Report. Spot Trades holds each fill on a coin/INR market;
+// its fee is in rupees and goes into the cost, as with Zebpay. Fills on other
+// markets, such as coin/USDT, are skipped. Deposits and Withdrawals, in the later
+// reports, moves coins in and out; rupee rows, account numbers and addresses aren't kept.
+const WAZIRX_QUOTE = /^(.+?)(INR|USDT|WRX|BTC)$/;
+function wazirxTrades(sheets) {
+  const trades = [], fees = [];
+  const seen = new Map();
+  let skipped = 0;
+  const stamp = s => {
+    const [date, time = '12:00:00'] = String(s).trim().split(/\s+/);
+    return { date, time: `${date}T${time}` };
+  };
+  const once = id => {
+    const n = seen.get(id) ?? 0;
+    seen.set(id, n + 1);
+    return `${id}-${n}`;
+  };
+  for (const x of headedRows(sheets['Spot Trades'] ?? [], 'market')) {
+    const [, coin, quote] = String(x.market).trim().toUpperCase().match(WAZIRX_QUOTE) ?? [];
+    const side = String(x['trade type']).trim().toLowerCase();
+    const qty = Number(x.volume), total = Number(x['total price x volume']);
+    const { date, time } = stamp(x.date);
+    if (!coin || quote !== 'INR' || !['buy', 'sell'].includes(side) || !(qty > 0) || !Number.isFinite(total) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) { skipped++; continue; }
+    const fee = String(x['fee paid in']).trim().toUpperCase() === 'INR' ? Number(x['fee amount']) || 0 : 0;
+    const tds = Number(x['tds in inr']) || 0;
+    const id = once(`${date}-${x.market}-${side}-${qty}-${x.price}`);
+    // A buy costs the total plus its fee; a sale brings in the total less fee and TDS.
+    trades.push({
+      symbol: coin, isin: '', date, side, qty, price: (side === 'buy' ? total + fee : total - fee - tds) / qty, kind: 'stock',
+      exchange: 'WazirX', series: '', tradeId: id, time,
+    });
+    if (fee) fees.push({ key: id, date, kind: 'Trading fee', amount: fee });
+    if (tds) fees.push({ key: `${id}-tds`, date, kind: 'TDS', amount: tds });
+  }
+  for (const x of headedRows(sheets['Deposits and Withdrawals'] ?? [], 'transaction')) {
+    const coin = String(x.asset).trim().toUpperCase();
+    const what = String(x.transaction).trim().toLowerCase();
+    const qty = Number(x.amount);
+    const { date, time } = stamp(x.date);
+    if (!coin || coin === 'INR' || !(qty > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const id = once(`${date}-${coin}-${what}-${qty}`);
+    if (/deposit/.test(what)) trades.push({ symbol: coin, isin: '', date, side: 'buy', qty, price: 0, note: 'Received', kind: 'stock', exchange: 'WazirX', series: '', tradeId: id, time });
+    else if (/withdraw/.test(what)) {
+      trades.push({ symbol: coin, isin: '', date, side: 'out', qty, price: 0, note: 'Sent out of WazirX', kind: 'stock', exchange: 'WazirX', series: '', tradeId: id, time });
+      const fee = Number(x.fee) || 0;
+      if (fee) fees.push({ key: id, date, kind: 'Withdrawal fee', coin, qty: fee, trade: trades.at(-1) });
+    }
+  }
+  return { trades, skipped, fees };
+}
+
 /* ---------- Aionion Capital ---------- */
 
 // Net value includes charges, and the broker's average cost counts them, so the
@@ -332,6 +386,7 @@ export async function parseBrokerFile(file) {
   const first = Object.values(sheets)[0] ?? [];
   if (sheets.Consolidated) return { kind: 'tradebook', clientId: '', ...zebpayTrades(sheets.Consolidated) };
   if (sheets.Earning) return { kind: 'earnings', clientId: '', contracts: zebpayContracts(sheets.Earning) };
+  if (sheets['Spot Trades']) return { kind: 'tradebook', clientId: '', ...wazirxTrades(sheets) };
   const heading = String(textOf(first, /EQUITY (TRADES|PORTFOLIO) STATEMENT/));
   if (heading) {
     const clientId = String(metaValue(first, 'client id'));

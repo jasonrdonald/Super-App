@@ -19,7 +19,7 @@ import { reconcileBuckets, rowBrokers, bucketByBroker, LEFT_OUT } from './yahoo.
 import { GROUPINGS, setIndexMembers, bandOf, orderBands, RATING_SCALES, momentumRating, growthRating, valuationRating, profitabilityRating, verdictRating } from './ratings.js';
 
 const KINDS = { stock: 'Stocks', mf: 'Mutual funds', crypto: 'Crypto' };
-const BROKERS = ['Zerodha', 'HDFC Securities', 'Vested', 'Nippon MF', 'Aionion Capital', 'Zebpay', 'Blockchain Wallet', 'Coinbase Wallet', 'Other'];
+const BROKERS = ['Zerodha', 'HDFC Securities', 'Vested', 'Nippon MF', 'Aionion Capital', 'Zebpay', 'WazirX', 'Blockchain Wallet', 'Coinbase Wallet', 'Other'];
 const FX_KEY = 'FX:USDINR';
 const US_PREFIX = 'US:';
 const CRYPTO_PREFIX = 'CR:';
@@ -1768,6 +1768,7 @@ function accountView(r) {
     <div class="scroll"><div class="pay-page pf-page">
       ${tickerStrip(accountMarkets(account))}
       ${holdingsBody(account, c, { tools, notes: skip && c.dropped?.length ? droppedPanel([{ account, c, rate: 1 }]) : '' })}
+      ${lostPanel(account, c)}
       ${feesPanel(account, c)}
     </div></div>
     <a class="fab" href="${accountPath(account.id)}/trade" aria-label="Add transaction">${icon('plus')}</a>`;
@@ -2460,6 +2461,38 @@ function feesPanel(account, c) {
   if (!rows.length) return '';
   const total = rows.filter(f => !f.inside).reduce((n, f) => n + f.cost, 0);
   return `<section class="panel"><div class="panel-head"><h2>Fees and charges: ${money(total)}</h2><button class="btn sm" data-act="pf-fees" data-id="${account.id}">${icon('file')}<span>Report</span></button></div>${feeTable(rows)}</section>`;
+}
+
+/* ---------- lost coins ---------- */
+
+// Coins gone without a sale: written off at no price, such as in an exchange
+// hack, or taken as a membership fee. Each is valued at what it cost you.
+const LOST_KIND = note => (/hack/i.test(note) ? 'Hacked' : /membership/i.test(note) ? 'Membership fee' : 'Written off');
+function lostRows(c) {
+  const noteOf = new Map(A.S.trades.map(t => [t.id, t.note ?? '']));
+  const rows = [];
+  for (const [symbol, p] of c.positions) {
+    for (const e of p.events) {
+      const note = String(noteOf.get(e.tradeId) ?? e.source ?? '').replace(/^Sent out:\s*/, '');
+      const gone = (e.kind === 'sell' && e.price === 0) || (e.kind === 'out' && /membership/i.test(note));
+      if (!gone) continue;
+      const cost = (e.taken ?? []).reduce((n, l) => n + l.qty * l.price, 0);
+      rows.push({ date: e.date, symbol, qty: Math.abs(e.qty), cost, kind: LOST_KIND(note), note });
+    }
+  }
+  return rows.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function lostPanel(account, c) {
+  if (account.kind !== 'crypto') return '';
+  const rows = lostRows(c);
+  if (!rows.length) return '';
+  const total = rows.reduce((n, r) => n + r.cost, 0);
+  return `<section class="panel"><div class="panel-head"><h2>Lost: ${money(total)}</h2></div><div class="holdings-wrap"><table class="holdings lots">
+    <thead><tr><th>Date</th><th>Coin</th><th>Reason</th><th class="num">Coins</th><th class="num">Cost</th><th>Note</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${day(r.date)}</td><td>${A.esc(r.symbol)}</td><td>${r.kind}</td><td class="num">${coinText(r.qty)}</td><td class="num">${money(r.cost)}</td><td>${A.esc(r.note) || '–'}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td colspan="4">Total</td><td class="num">${money(total)}</td><td></td></tr></tfoot>
+  </table></div><p class="muted small">Coins written off at no price, such as in a hack, and coins taken as membership fees, at what they cost you. Write-offs count as a realised loss. Membership fees take their cost with them and aren't a loss in your gains.</p></section>`;
 }
 
 function feesReport() {

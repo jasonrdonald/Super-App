@@ -68,12 +68,17 @@ export function toYahooCsv(b) {
   return [head, ...(b.raw ?? []).filter((_, i) => !gone.has(i)), ...made].map(line).join('\n');
 }
 
+// Coins Yahoo knows under another ticker. Its numbered IDs for coins whose short
+// ticker another coin took, and renamed coins Yahoo has no rupee pair for, so
+// your rows stay under the old ticker and count as the new coin.
+export const YAHOO_COINS = { A36462: 'A', POL28321: 'POL', EOS: 'A', MATIC: 'POL' };
+
 // Where a Yahoo ticker trades, and the symbol the app knows it by.
 export function yahooKey(symbol) {
   if (/^0P[0-9A-Z]+\.BO$/i.test(symbol)) return { market: 'MF', symbol };
   if (/=X$/i.test(symbol)) return { market: 'FX', symbol };
   let m = symbol.match(/^(.+)-(INR|USD)$/i);
-  if (m) return { market: 'CR', symbol: m[1].toUpperCase() };
+  if (m) { const coin = m[1].toUpperCase(); return { market: 'CR', symbol: YAHOO_COINS[coin] ?? coin }; }
   m = symbol.match(/^(.+)\.(NS|BO)$/i);
   if (m) return { market: 'IN', symbol: baseSymbol(m[1].toUpperCase()) };
   return { market: 'US', symbol: symbol.toUpperCase().replace(/-/g, '.') };
@@ -243,13 +248,16 @@ export function reconcileBuckets(buckets, sources) {
     for (const r of b.rows) { if (r.quote > 0) priced.add(r.symbol); plain.set(r.symbol, [...new Set([...(plain.get(r.symbol) ?? []), b.name])]); }
     for (const r of b.added ?? []) ownRows.add(r.symbol);
   }
-  const ignored = [...plain].filter(([s]) => !priced.has(s) && !ownRows.has(s)).map(([symbol, names]) => ({ symbol, buckets: names }));
+  const aliased = s => { const m = s.match(/^(.+)-(INR|USD)$/i); return !!(m && YAHOO_COINS[m[1].toUpperCase()]); };
+  const ignored = [...plain].filter(([s]) => !priced.has(s) && !ownRows.has(s) && !aliased(s)).map(([symbol, names]) => ({ symbol, buckets: names }));
   const ignoredSyms = new Set(ignored.map(x => x.symbol));
   const modeById = new Map(buckets.map(b => [b.id, modeOf(b)]));
 
-  // Yahoo's lots by ticker, each with its bucket.
+  // Yahoo's lots by ticker, each with its bucket. Buckets you don't reconcile are
+  // tried too: a ticker that matches counts as matching, and one that doesn't is
+  // only listed as not reconciled.
   const yahoo = new Map();
-  for (const b of live) {
+  for (const b of buckets) {
     for (const r of effectiveRows(b)) {
       if (ignoredSyms.has(r.symbol)) continue;
       const k0 = yahooKey(r.symbol);
@@ -265,7 +273,6 @@ export function reconcileBuckets(buckets, sources) {
       yahoo.set(key, e);
     }
   }
-
   // A ticker Yahoo knows by another name, such as a fund's Morningstar code or a
   // renamed share, goes to the app ticker whose buys its lots match.
   const mapped = new Map();
@@ -329,6 +336,13 @@ export function reconcileBuckets(buckets, sources) {
     else status = 'diff';
     const base = actions.length && Math.abs(yAdj - held) < Math.abs(yQty - held) ? yAdj : yQty;
     if (!status) continue;
+    // A ticker held only in buckets you don't reconcile counts when it matches,
+    // and otherwise is only listed as not reconciled, never as a problem.
+    if (rows.every(r => modeById.get(r.bucket) === 'skip') && !(status === 'ok' || status === 'closed' && held <= tol)) {
+      if (closedHeld.at(-1)?.key === key) closedHeld.pop();
+      if (held > EPS) skipped.push({ key, symbol: e?.symbol ?? key.split(':')[1], held, heldAt: e ? [...e.heldAt] : [], buckets: [...new Set(rows.map(r => r.bucketName))] });
+      continue;
+    }
     const adjustments = rows.filter(r => recorded.some(a => adjRow(r, a)));
     // A lot under a renamed ticker that you already listed again under the new one.
     const relisted = rows.filter(r => r.renamed && rows.some(x => !x.renamed && x.side === r.side && x.date === r.date && sameQty(x.qty, r.qty)));
@@ -513,7 +527,7 @@ export function bucketHoldings(bucket, recon, weight = () => 1) {
     const rec = recon.find(x => x.yahooSymbols.includes(r.symbol));
     const key = rec?.key ?? keyOf(k);
     const h = byKey.get(key) ?? { key, symbol: r.symbol, rec, qty: 0, adj: 0, cost: 0, bought: 0, rows: [],
-      left: modeOf(bucket) === 'skip' ? 'skip' : recon.ignored?.some(x => x.symbol === r.symbol) ? 'ignored' : null };
+      left: modeOf(bucket) === 'skip' && !rec ? 'skip' : recon.ignored?.some(x => x.symbol === r.symbol) ? 'ignored' : null };
     const f = rec?.applySplits ? factorAfter(pendingIn(rec.actions, bucket.id), r.date) : 1;
     if (r.side === 'buy') {
       h.qty += r.qty; h.adj += r.qty * f; h.cost += r.qty * r.price; h.bought += r.qty;

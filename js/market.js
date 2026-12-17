@@ -474,6 +474,8 @@ const COINS = {
   OMG: ['omisego', 'OMG Network'],
   // The old token no longer trades, and searching for it finds an unrelated coin.
   GNT: ['', 'Golem, old GNT token'],
+  // WazirX's claim tokens for coins lost in its hack. They don't trade, and searching finds an unrelated coin.
+  RT: ['', 'WazirX Recovery Token'],
 };
 
 export async function cryptoQuotes(symbols, currency = 'inr') {
