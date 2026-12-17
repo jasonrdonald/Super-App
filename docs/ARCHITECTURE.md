@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.58.0**.
+Version described: **1.59.0**.
 
 ---
 
@@ -103,7 +103,7 @@ js/
   xlsx.js                Reads .xlsx (zip of XML), legacy .xls (BIFF) and CSV
   xlsx-write.js          Writes styled .xlsx workbooks (stored zip)
   portfolio-import.js    Broker files → trades/holdings (columns found by heading)
-  fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L, legs and strategy detection
+  fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L, legs, strategy detection and capital estimates
   tickers.js             Company name → ticker matching
   market.js              All public market-data fetches
   public-data.js         Market data as per-month files; zip/unzip for public-data backups
@@ -162,7 +162,7 @@ Rules that hold today and should be kept:
 | `portfolioNotes` | id | Notes on holdings | ✔ |
 | `earnContracts`, `transfers`, `brokerFees` | id | Crypto earn, inter-broker transfers, fees | ✔ |
 | `fnoTrades`, `fnoStatements` | id | F&O tradebook rows and F&O P&L statements, kept apart from share trades | ✔ |
-| `fnoStrategies` | id | Reviewed F&O strategies: which legs (by a key stable across reloads), name, sides set by hand, note | ✔ |
+| `fnoStrategies` | id | Reviewed F&O strategies: which legs (by a key stable across reloads), name, sides set by hand, capital entered by hand, note | ✔ |
 | `retiralAccounts` | id | EPF / NPS / PPF accounts and LIC policies | ✔ |
 | `retiralEntries` | id | Passbook / statement lines | ✔ |
 | `retiralStatements` | id | One record per imported statement (for checks) | ✔ |

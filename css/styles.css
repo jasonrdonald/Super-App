@@ -1225,3 +1225,5 @@ th.num .pf-th { justify-content: flex-end; }
 .yb-mode { align-items: center; gap: 6px; }
 .yb-mode button { cursor: pointer; border: 1px solid var(--border); }
 .yb-mode button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
+
+.fno-rate { width: 72px; }

@@ -4,7 +4,7 @@ import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
 import { parseBrokerFile } from './portfolio-import.js';
-import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
+import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, MARGIN_RATES, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
 import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, setOffline, marketTickers, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
 import { mergeMonths, publicFiles, applyPublicFiles, publicSummary, zipFiles, unzipFiles } from './public-data.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
@@ -1960,6 +1960,15 @@ const signedCell = v => `<td class="num ${tone(v)}">${Math.abs(v) > 0.005 ? mone
 // The F&O report shows totals, or each trade date's strategies.
 const fnoView = () => (A.ls.get('pfFnoView', 'summary') === 'trades' ? 'trades' : 'summary');
 const FNO_SHOW = { all: 'All trades', unknown: 'Needs review', reviewed: 'Reviewed' };
+// The margin rates, in percent of value, for futures and options sold without a hedge.
+const marginRates = () => {
+  const r = A.ls.get('pfFnoMargin', MARGIN_RATES);
+  const ok = v => Number.isFinite(v) && v > 0 && v <= 100;
+  return { index: ok(r?.index) ? r.index : MARGIN_RATES.index, stock: ok(r?.stock) ? r.stock : MARGIN_RATES.stock };
+};
+// Your own capital figure for a reviewed strategy wins over the estimate.
+const capitalOf = (g, rates) => (g.saved?.capital ? { capital: g.saved.capital, basis: 'Your figure' } : estimateCapital(g.legs, rates));
+
 const fnoShow = () => (FNO_SHOW[A.ls.get('pfFnoShow', 'all')] ? A.ls.get('pfFnoShow', 'all') : 'all');
 const FNO_BADGE = { auto: 'Worked out', reviewed: 'Reviewed', unknown: 'Needs review' };
 let fnoGroups = [];
@@ -1974,9 +1983,30 @@ const mergedLegs = legs => [...legs.reduce((m, l) => {
 const legText = l => `${l.side === 'buy' ? 'B' : l.side === 'sell' ? 'S' : '?'} ${l.kind === 'FUT' ? 'FUT' : `${l.strike ?? ''} ${l.kind}`}${l.expiry ? ` ${shortDay(l.expiry)}` : ''} ×${qtyText(l.qty)}`;
 
 // Each trade date's legs, grouped into strategies and named by their shape.
+// The strategies of the accounts picked, each with its capital.
+const strategiesOf = (contracts, ids) => {
+  const rates = marginRates();
+  return fnoStrategies(fnoLegs(contracts), A.S.fnoStrategies.filter(s => ids.has(s.accountId))).map(g => ({ ...g, cap: capitalOf(g, rates) }));
+};
+
+// Accuracy and overall return over a year's strategies. Accuracy counts every
+// strategy that made money after charges. Overall return takes the P&L of every
+// worked-out or reviewed strategy with a capital figure against the capital an
+// average one used, as the same margin is used again trade after trade; Unknown
+// ones are left out.
+function strategyStats(list) {
+  const sum = (xs, fn) => xs.reduce((n, x) => n + fn(x), 0);
+  const won = list.filter(g => g.gross - g.charges > 0).length;
+  const known = list.filter(g => g.status !== 'unknown' && g.cap.capital);
+  const knownGross = sum(known, g => g.gross), knownNet = sum(known, g => g.gross - g.charges);
+  const avgCap = known.length ? sum(known, g => g.cap.capital) / known.length : 0;
+  return `${stat('Accuracy', list.length ? `${Math.round(won / list.length * 100)}%` : '–', `${won} of ${list.length} strategies made money after charges`)}
+    ${stat('Overall return', avgCap ? pct(knownGross / avgCap * 100) : '–', avgCap ? `Gross ${money(knownGross, true)} on ${money(avgCap)} average capital, ${known.length} known ${known.length === 1 ? 'strategy' : 'strategies'}; ${pct(knownNet / avgCap * 100)} after charges` : 'No known strategy with capital', tone(knownGross))}`;
+}
+
 function fnoTradesView(contracts, ids, nameOf, traders) {
-  const legs = fnoLegs(contracts);
-  fnoGroups = fnoStrategies(legs, A.S.fnoStrategies.filter(s => ids.has(s.accountId))).map(g => ({ ...g, cap: estimateCapital(g.legs) }));
+  const rates = marginRates();
+  fnoGroups = strategiesOf(contracts, ids);
   const inSel = fnoGroups.filter(g => inYear(g.entry));
   const show = fnoShow();
   const list = inSel.filter(g => show === 'all' || g.status === show);
@@ -2006,6 +2036,7 @@ function fnoTradesView(contracts, ids, nameOf, traders) {
       ${stat('Worked out', String(count('auto') + count('reviewed')), `${count('reviewed')} reviewed by you`)}
       ${stat('Needs review', String(count('unknown')), count('unknown') ? 'Marked Unknown' : 'None left')}
       ${stat('Net P&L', money(gross - charges, true), 'After each trade\'s charges', tone(gross - charges))}
+      ${strategyStats(inSel)}
     </div>
     ${byName.size ? `<section class="panel"><h2>By strategy</h2><div class="holdings-wrap"><table class="holdings lots">
       <thead><tr><th>Strategy</th><th class="num">Trades</th><th class="num">Win rate</th><th class="num">Gross P&L</th><th class="num">Charges</th><th class="num">Net P&L</th><th class="num">Capital (est.)</th><th class="num">Return on capital</th></tr></thead>
@@ -2013,9 +2044,11 @@ function fnoTradesView(contracts, ids, nameOf, traders) {
     </table></div></section>` : ''}
     <section class="panel">
       <h2>Trades by date</h2>
-      <div class="pf-sort pf-filters"><label for="r-fno-show">Show</label><select class="select" id="r-fno-show">${Object.entries(FNO_SHOW).map(([k, label]) => `<option value="${k}"${k === show ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
+      <div class="pf-sort pf-filters"><label for="r-fno-show">Show</label><select class="select" id="r-fno-show">${Object.entries(FNO_SHOW).map(([k, label]) => `<option value="${k}"${k === show ? ' selected' : ''}>${label}</option>`).join('')}</select>
+        <label for="r-margin-index">Margin, index %</label><input class="input fno-rate" id="r-margin-index" type="number" min="1" max="100" step="0.5" value="${rates.index}">
+        <label for="r-margin-stock">Stock %</label><input class="input fno-rate" id="r-margin-stock" type="number" min="1" max="100" step="0.5" value="${rates.stock}"></div>
       ${sides ? `<p class="muted small chart-note">${A.plural(sides, 'leg')} show ? for the side: the Tax P&L doesn't say whether a leg was bought or sold to open, except when one side was worth nothing at expiry. Set it in Review, or load the F&O tradebook for those dates.</p>` : ''}
-      <p class="muted small chart-note">Capital is estimated for ${costed} of ${A.plural(inSel.length, 'trade')}. Bought options use the premium paid. Hedged sets such as spreads, condors and butterflies use their largest loss at expiry, close to the margin a broker blocks. Futures and options sold without a hedge need the exchange's margin for the day, which your files don't include.</p>
+      <p class="muted small chart-note">Capital is estimated for ${costed} of ${A.plural(inSel.length, 'trade')}. Bought options use the premium paid. Hedged sets such as spreads, condors and butterflies use their largest loss at expiry, close to the margin a broker blocks. Futures and options sold without a hedge use an estimated margin: the units left unhedged, times the price, times the rate above for an index or a stock, plus any premium paid. Your broker's margin was set each day, so for an exact figure enter it in Review.</p>
       ${list.length ? `<div class="holdings-wrap"><table class="holdings lots fno-trades">
         <thead><tr><th>Trade date</th><th>Underlying</th><th>Strategy</th><th>Legs</th><th>Closed</th><th class="num">Capital (est.)</th><th class="num">Gross P&L</th><th class="num">Net P&L</th><th class="num">Return</th><th><span class="sr-only">Review</span></th></tr></thead>
         <tbody>${list.map(g => `<tr>
@@ -2058,6 +2091,7 @@ async function reviewFnoStrategy(id) {
       </tr>`).join('')}</tbody>
     </table></div>
     <label class="f"><span>Note</span><input name="note" maxlength="300" value="${A.esc(g.saved?.note ?? '')}"></label>
+    <label class="f"><span>Capital used</span><input name="capital" type="number" min="0" step="any" value="${g.saved?.capital ?? ''}" placeholder="${g.cap?.capital ? `Estimate ${Math.round(g.cap.capital)}` : 'Margin from your broker'}"></label>
     ${g.saved ? '<label class="switch"><input type="checkbox" name="reset"><span>Forget this review and work it out again</span></label>' : ''}`, 'Save');
   if (!v) return;
   if (v.reset && g.saved) {
@@ -2071,7 +2105,8 @@ async function reviewFnoStrategy(id) {
   const sides = Object.fromEntries(picked.filter(x => v[`side${x.i}`]).map(x => [x.l.key, v[`side${x.i}`]]));
   const rec = {
     id: g.saved?.id ?? `${g.accountId}:${g.entry}:${Date.now().toString(36)}`, accountId: g.accountId, date: g.entry, underlying: g.underlying,
-    legs: picked.map(x => x.l.key), sides, name: v.custom.trim() || (v.name === AUTO ? '' : v.name), note: v.note.trim(), updatedAt: Date.now(),
+    legs: picked.map(x => x.l.key), sides, name: v.custom.trim() || (v.name === AUTO ? '' : v.name), note: v.note.trim(),
+    ...(Number(v.capital) > 0 ? { capital: Number(v.capital) } : {}), updatedAt: Date.now(),
   };
   A.S.fnoStrategies = [...A.S.fnoStrategies.filter(s => s.id !== rec.id), rec];
   await A.persist('fnoStrategies', rec);
@@ -2138,6 +2173,7 @@ function fnoReport() {
       ${stat('Charges', sheetsIn.length ? money(charges) : '–', sheetsIn.length ? `From ${A.plural(sheetsIn.length, 'P&L statement')}` : 'Load the P&L statement for charges')}
       ${stat('Net P&L', money(gross - charges, true), sheetsIn.length ? 'After charges' : 'Before charges', tone(gross - charges))}
       ${stat('Win rate', settled.length ? `${(wins / settled.length * 100).toFixed(1)}%` : '–', settled.length ? `${wins} of ${A.plural(settled.length, 'contract')} in profit` : '')}
+      ${strategyStats(strategiesOf(contracts, ids).filter(g => inYear(g.entry)))}
     </div>
     ${R.year === 'all' && fyRows.length ? `<section class="panel"><h2>By financial year</h2><div class="holdings-wrap"><table class="holdings lots">
       <thead><tr><th>Year</th><th class="num">Contracts</th><th class="num">Gross P&L</th><th class="num">Statement P&L</th><th class="num">Charges</th><th class="num">Net P&L</th></tr></thead>
@@ -3729,6 +3765,13 @@ function reportsView(r) {
   A.$('#r-skip-resets')?.addEventListener('change', e => { A.ls.set('pfPerfSkipResets', e.target.checked); reportsView(r); });
   A.$('#r-fno-view')?.addEventListener('change', e => { A.ls.set('pfFnoView', e.target.value); reportsView(r); });
   A.$('#r-fno-show')?.addEventListener('change', e => inPlace(() => A.ls.set('pfFnoShow', e.target.value)));
+  for (const k of ['index', 'stock']) {
+    A.$(`#r-margin-${k}`)?.addEventListener('change', e => {
+      const v = Number(e.target.value);
+      if (!(v > 0 && v <= 100)) return A.toast('Enter a rate between 1 and 100.');
+      inPlace(() => A.ls.set('pfFnoMargin', { ...marginRates(), [k]: v }));
+    });
+  }
   A.$('#r-skip-short')?.addEventListener('change', e => { A.ls.set('pfTimelineSkipShort', e.target.checked); reportsView(r); });
   A.$('#r-market')?.addEventListener('change', e => { A.ls.set('pfTimelineMarket', e.target.checked); reportsView(r); refreshMonthly(); });
 }

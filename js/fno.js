@@ -225,6 +225,20 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
     });
   }
   const byKey = new Map(out.map(c => [`${c.accountId}:${c.symbol}`, c]));
+  // The Tax P&L doesn't say which side opened a round trip; the tradebook does. The
+  // opening trade is the one on the entry date, at the entry time when both have it.
+  const opener = new Map();
+  for (const t of trades) {
+    const k = `${t.accountId}:${t.symbol}:${t.date}`;
+    if (!opener.has(k)) opener.set(k, []);
+    opener.get(k).push(t);
+  }
+  for (const list of opener.values()) list.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const sideFrom = (accountId, e) => {
+    const list = opener.get(`${accountId}:${e.symbol}:${e.entry}`);
+    if (!list) return null;
+    return (e.entryTime && list.find(t => timeOf(t.time) === e.entryTime) || list[0]).side;
+  };
   for (const s of covered) {
     for (const e of [...s.exits].sort((a, b) => a.exit.localeCompare(b.exit))) {
       const k = `${s.accountId}:${e.symbol}`;
@@ -242,8 +256,10 @@ export function fnoContracts(trades, statements, today = new Date().toISOString(
       c.boughtQty += e.qty;
       c.soldQty += e.qty;
       c.events.push({ date: e.exit, amount: e.profit, charges: e.charges });
-      // Which side opened is known only when the other side was worth nothing at expiry.
-      c.legs.push({ ...e, entryTime: e.entryTime ?? '', exitTime: e.exitTime ?? '', side: e.buyValue === 0 && e.sellValue > 0 ? 'sell' : e.sellValue === 0 && e.buyValue > 0 ? 'buy' : null });
+      // Which side opened comes from the tradebook, or else is known only when the
+      // other side was worth nothing at expiry.
+      const side = e.buyValue === 0 && e.sellValue > 0 ? 'sell' : e.sellValue === 0 && e.buyValue > 0 ? 'buy' : sideFrom(s.accountId, e);
+      c.legs.push({ ...e, entryTime: e.entryTime ?? '', exitTime: e.exitTime ?? '', side });
       c.pnl += e.profit;
       c.trades++;
       if (e.entry < c.first) c.first = e.entry;
@@ -354,11 +370,16 @@ export function detectStrategy(raw) {
 }
 
 // An estimate of the money a strategy tied up, from its legs. Bought options use
-// the premium paid, which is exact. Hedged option sets use their largest possible
-// loss at expiry, which is close to the margin a broker blocks for them. Futures and
-// options sold without a hedge need the exchange's margin for the day, which the
-// files don't carry, so they get none. Returns { capital, basis } or { reason }.
-export function estimateCapital(raw) {
+// the premium paid, which is exact. Sets whose loss is capped use their largest
+// loss at expiry, close to the margin a broker blocks for them. Futures and options
+// sold without a hedge get an estimate of the exchange margin: the units left
+// unhedged, times the price, times a rate (`rates`, in percent, for index and stock
+// underlyings), plus any premium paid. Option sets with more than one expiry add up
+// each expiry's estimate. Returns { capital, basis } or { reason }.
+export const INDEX_UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'NIFTYNXT50', 'SENSEX', 'BANKEX'];
+export const MARGIN_RATES = { index: 12, stock: 20 };
+
+export function estimateCapital(raw, rates = MARGIN_RATES) {
   const merged = new Map();
   for (const l of raw) {
     const k = `${l.symbol}|${l.side ?? '?'}`;
@@ -369,22 +390,40 @@ export function estimateCapital(raw) {
     merged.set(k, x);
   }
   const legs = [...merged.values()];
-  if (legs.some(l => l.kind === 'FUT')) return { reason: 'Futures need the exchange margin' };
-  if (legs.some(l => l.kind !== 'CE' && l.kind !== 'PE')) return { reason: 'Contract not recognised' };
+  if (legs.some(l => !['CE', 'PE', 'FUT'].includes(l.kind))) return { reason: 'Contract not recognised' };
   if (legs.some(l => !l.side)) return { reason: 'Set each leg\'s side in Review' };
+  const futs = legs.filter(l => l.kind === 'FUT'), opts = legs.filter(l => l.kind !== 'FUT');
+  if (!futs.length && new Set(opts.map(l => l.expiry)).size > 1) {
+    const parts = [...new Set(opts.map(l => l.expiry))].map(x => estimateCapital(opts.filter(l => l.expiry === x), rates));
+    const missing = parts.find(p => !p.capital);
+    return missing ? missing : { capital: parts.reduce((n, p) => n + p.capital, 0), basis: 'Each expiry added up' };
+  }
   // Bought to open, the buy value was paid at the start; sold to open, the sell value came in.
-  const paid = legs.filter(l => l.side === 'buy').reduce((n, l) => n + l.buyValue, 0);
-  const received = legs.filter(l => l.side === 'sell').reduce((n, l) => n + l.sellValue, 0);
-  if (legs.every(l => l.side === 'buy')) return { capital: paid, basis: 'Premium paid' };
-  if (new Set(legs.map(l => l.expiry)).size > 1) return { reason: 'Expiries differ, so margin depends on the day' };
-  const net = kind => legs.filter(l => l.kind === kind).reduce((n, l) => n + (l.side === 'buy' ? l.qty : -l.qty), 0);
-  if (net('CE') < -EPS || net('PE') < -EPS) return { reason: 'Sold options without a hedge need the exchange margin' };
+  const paid = opts.filter(l => l.side === 'buy').reduce((n, l) => n + l.buyValue, 0);
+  const received = opts.filter(l => l.side === 'sell').reduce((n, l) => n + l.sellValue, 0);
+  if (!futs.length && opts.every(l => l.side === 'buy')) return { capital: paid, basis: 'Premium paid' };
+  const signed = l => (l.side === 'buy' ? l.qty : -l.qty);
+  const net = kind => legs.filter(l => l.kind === kind).reduce((n, l) => n + signed(l), 0);
+  const entry = l => (l.side === 'buy' ? l.buyValue : l.sellValue) / l.qty;
+  // Units that lose without limit as the price rises, and units exposed to a fall.
+  const up = Math.max(-(net('CE') + net('FUT')), 0), down = Math.max(net('FUT') - net('PE'), 0);
+  const naked = Math.max(up, down);
+  const rate = INDEX_UNDERLYINGS.includes(legs[0].underlying) ? rates.index : rates.stock;
+  if (naked > EPS) {
+    // The price the margin is on: the future's, or else the sold options' strikes.
+    const basisLegs = futs.length ? futs : opts.filter(l => l.side === 'sell');
+    const units = basisLegs.reduce((n, l) => n + l.qty, 0);
+    const price = basisLegs.reduce((n, l) => n + (l.kind === 'FUT' ? entry(l) : l.strike) * l.qty, 0) / units;
+    return { capital: naked * price * rate / 100 + paid, basis: `Margin est., ${rate}% of value` };
+  }
   const payoff = price => received - paid + legs.reduce((n, l) => {
-    const value = Math.max(l.kind === 'CE' ? price - l.strike : l.strike - price, 0) * l.qty;
+    const value = l.kind === 'FUT' ? (price - entry(l)) * l.qty : Math.max(l.kind === 'CE' ? price - l.strike : l.strike - price, 0) * l.qty;
     return n + (l.side === 'buy' ? value : -value);
   }, 0);
-  const worst = Math.min(payoff(0), ...legs.map(l => payoff(l.strike)));
-  const capital = Math.max(-worst, paid - received, 0);
+  const worst = Math.min(payoff(0), ...opts.map(l => payoff(l.strike)), ...futs.map(l => payoff(entry(l))));
+  // A hedged future still carries the exchange's exposure margin, about 3% of its value.
+  const floor = futs.reduce((n, l) => n + entry(l) * l.qty * 0.03, 0);
+  const capital = Math.max(-worst, paid - received, floor, 0);
   return capital > 0 ? { capital, basis: 'Largest loss at expiry' } : { reason: 'No loss possible at expiry' };
 }
 
@@ -480,6 +519,6 @@ export function cleanFnoStrategy(x) {
     .filter(([k, v]) => legs.includes(k) && (v === 'buy' || v === 'sell')));
   return {
     id: text(x.id, 200), accountId: x.accountId, date: isDate(x.date) ? x.date : '', underlying: text(x.underlying, 40),
-    legs, sides, name: text(x.name, 60), note: text(x.note, 300), updatedAt: finite(x.updatedAt, Date.now()),
+    legs, sides, name: text(x.name, 60), note: text(x.note, 300), ...(x.capital > 0 && Number.isFinite(x.capital) ? { capital: x.capital } : {}), updatedAt: finite(x.updatedAt, Date.now()),
   };
 }
