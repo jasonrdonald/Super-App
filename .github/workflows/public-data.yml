@@ -1,7 +1,8 @@
-# Refreshes the public market data copy in data/public every week, then redeploys
-# the site so the app's Hybrid mode picks it up. Only public prices, splits,
-# dividends and fundamentals by ticker are written, and the update script refuses
-# any file that fails its privacy check.
+# Refreshes the recent months of the public market data copy in data/public every
+# week, then redeploys the site so the app's Hybrid mode picks it up. Only the month
+# files of the last few months are read and rewritten; the monthly rebuild
+# (public-data-rebuild.yml) redoes the rest. The tickers come from data/public/tickers,
+# and the update script refuses any file that fails its privacy check.
 name: Update public data
 
 on:
@@ -13,9 +14,6 @@ on:
       months:
         description: 'Months to download again'
         default: '3'
-      add:
-        description: 'New tickers, comma separated: an NSE symbol, US:<symbol>, CR:<coin>'
-        default: ''
 
 permissions:
   contents: write
@@ -30,17 +28,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
 
       - name: Download recent months
         env:
           MONTHS: ${{ inputs.months || '3' }}
-          ADD: ${{ inputs.add || '' }}
-        run: node scripts/update-public-data.mjs --months "$MONTHS" --add "$ADD"
+        run: node scripts/update-public-data.mjs weekly --months "$MONTHS"
 
       # Optional: a repository secret named PERSONAL_DATA_PATTERN holding an
       # extended regex of your own identifiers. The job fails if any file matches.

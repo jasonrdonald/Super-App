@@ -1,0 +1,22 @@
+{
+  "kind": "superapp-public-tickers",
+  "market": "crypto",
+  "tickers": [
+    "A",
+    "BAT",
+    "BCH",
+    "BNB",
+    "BTC",
+    "DOGE",
+    "ETH",
+    "GNT",
+    "IQ",
+    "LTC",
+    "MANA",
+    "OMG",
+    "POL",
+    "TRX",
+    "USDT",
+    "XRP"
+  ]
+}

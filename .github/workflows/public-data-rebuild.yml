@@ -1,0 +1,61 @@
+# Rebuilds the public market data copy in data/public once a month: the full history
+# of every ticker in data/public/tickers, and the Indian stocks sorted again by the
+# Nifty index that holds them, for index rebalances. Then it redeploys the site. The
+# weekly job (public-data.yml) keeps the recent months current in between, and the
+# update script refuses any file that fails its privacy check.
+name: Rebuild public data
+
+on:
+  schedule:
+    # The 1st of each month at 03:30 UTC (09:00 in India).
+    - cron: '30 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: public-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Download full histories
+        run: node scripts/update-public-data.mjs rebuild
+
+      # Optional: a repository secret named PERSONAL_DATA_PATTERN holding an
+      # extended regex of your own identifiers. The job fails if any file matches.
+      - name: Check for personal data
+        env:
+          PATTERN: ${{ secrets.PERSONAL_DATA_PATTERN }}
+        run: |
+          if [ -n "$PATTERN" ] && grep -rIqiE "$PATTERN" data/public; then
+            echo "A public data file matches the personal data pattern; nothing was committed."
+            exit 1
+          fi
+
+      - name: Commit and redeploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add data/public
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Rebuild public data $(date -u +%Y-%m-%d)"
+          git push
+          # A push made by this job doesn't start other workflows, so ask for the deploy.
+          gh workflow run jekyll-gh-pages.yml --ref "${{ github.ref_name }}"

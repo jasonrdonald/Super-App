@@ -89,7 +89,7 @@ export const SOURCES = {
   },
 };
 
-// The app's public data copy: a folder for each market, one file a month, and what
+// The app's public data copy: a folder for each market, one file a year, and what
 // each file holds with the source it came from. The app's own Data sources page
 // and the files themselves both read this.
 const STOCK_FILE = [
@@ -112,11 +112,11 @@ export const BACKUP_FILES = [
 // the weekly job fetches directly.
 export const backupSources = id => Object.fromEntries(BACKUP_FILES.find(f => f.id === id).parts.map(([what, source]) => [what, SOURCES[source].origin ?? SOURCES[source].name]));
 
-// Everything the copy keeps, how much of it, and the field it sits under in a month file.
+// Everything the copy keeps, how much of it, and the field it sits under in a year file.
 export const BACKUP_CONTENTS = [
-  ['Monthly open and close, including benchmark indices', 'Full history', 'prices'],
-  ['Dividends', 'Full history, by month paid', 'dividends'],
-  ['Splits', 'Full history, by month of the split', 'splits'],
+  ['Monthly open and close, including benchmark indices', 'Full history', 'prices, by symbol and month'],
+  ['Dividends', 'Full history, by year paid', 'dividends'],
+  ['Splits', 'Full history, by year of the split', 'splits'],
   ['Latest price and day change, including fund NAVs and crypto', 'Latest only', 'quotes'],
   ['USD to INR rate', 'Latest only', 'quotes, in the fx folder'],
   ['Names and mutual fund scheme codes', 'Latest only', 'quotes'],
@@ -134,7 +134,7 @@ export const BACKUP_CONTENTS = [
 
 export const BACKUP_LEAVES_OUT = [
   'Exchange ticker lists and the mutual fund scheme list, which download when a broker file needs them.',
-  'Tickers not already in the copy. They download in full from the public sources, and join the copy when added to the weekly job.',
+  'Tickers not already in the copy. They download in full from the public sources, and join the copy when added to its ticker lists.',
   'Daily prices, and past values of anything marked Latest only.',
   'Tickers the sources have no monthly prices for. Past market value estimates those between cost and today\'s price.',
 ];

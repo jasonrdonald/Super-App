@@ -369,10 +369,10 @@ async function closingBefore(from, days) {
 
 // Each index's member symbols, from NSE's published lists. A list that can't be read
 // is left out, so the others still work.
-const MEMBER_LISTS = { nifty50: 'ind_nifty50list', next50: 'ind_niftynext50list', mid150: 'ind_niftymidcap150list' };
-export async function indexMembers() {
+const MEMBER_LISTS = { nifty50: 'ind_nifty50list', next50: 'ind_niftynext50list', mid150: 'ind_niftymidcap150list', small250: 'ind_niftysmallcap250list' };
+export async function indexMembers(ids = ['nifty50', 'next50', 'mid150']) {
   const out = {};
-  for (const [id, file] of Object.entries(MEMBER_LISTS)) {
+  for (const [id, file] of Object.entries(MEMBER_LISTS).filter(([id]) => ids.includes(id))) {
     const text = await relays[0](`https://nsearchives.nseindia.com/content/indices/${file}.csv`).catch(() => '');
     const at = text.indexOf('Company Name,');
     if (at < 0) continue;

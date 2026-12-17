@@ -1,0 +1,13 @@
+{
+  "kind": "superapp-public-tickers",
+  "market": "indices",
+  "tickers": [
+    "nifty50",
+    "next50",
+    "mid150",
+    "nasdaq100",
+    "sp500",
+    "small250",
+    "nifty500"
+  ]
+}

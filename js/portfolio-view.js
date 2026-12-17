@@ -891,7 +891,7 @@ function syncRepoData(force) {
       const months = priceMonths.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0);
       const lastMonth = priceMonths.flatMap(m => Object.keys(m.months ?? {})).sort().at(-1);
       logImport({
-        category: 'public', source: 'App\'s public data copy', what: `${A.plural(used, 'month file')} loaded`, points: clean.length + months,
+        category: 'public', source: 'App\'s public data copy', what: `${A.plural(used, 'year file')} loaded`, points: clean.length + months,
         detail: `${A.plural(new Set([...bySymbol.keys(), ...series.keys()]).size, 'ticker')}, copy of ${day(isoDay(copy.exportedAt))}`,
         dataTo: lastMonth ? `${lastMonth}-01` : '',
       });
@@ -3828,18 +3828,18 @@ function dataView() {
       <section class="panel">
         <h2>Public data on this device</h2>
         <div class="holdings-wrap"><table class="holdings pf-summary">
-          <thead><tr><th>Market</th><th class="num">Tickers</th><th class="num">With monthly prices</th><th class="num">Month files</th><th class="num">From</th><th class="num">To</th><th class="num">Latest price</th></tr></thead>
+          <thead><tr><th>Market</th><th class="num">Tickers</th><th class="num">With monthly prices</th><th class="num">Months</th><th class="num">From</th><th class="num">To</th><th class="num">Latest price</th></tr></thead>
           <tbody>${rows.map(x => `<tr><th scope="row">${x.label}</th><td class="num">${x.symbols}</td><td class="num">${x.withHistory}</td><td class="num">${x.files}</td><td class="num">${months(x.first)}</td><td class="num">${months(x.last)}</td><td class="num">${x.quotedAt ? A.relDate(x.quotedAt) : '–'}</td></tr>`).join('')}</tbody>
         </table></div>
       </section>
       <section class="panel">
         <h2>The app's copy: files and their sources</h2>
-        <p class="muted small chart-note">A scheduled job refreshes the copy every week, in the app's own repository under <code>data/public</code>. Each file also names its sources inside it, and manifest.json lists them all. Files hold public prices, events and fundamentals by ticker only, with no quantities, amounts or account details; a check refuses any other field before they are saved.</p>
+        <p class="muted small chart-note">Scheduled jobs keep the copy in the app's own repository under <code>data/public</code>: recent months every week, and everything again each month. The tickers it covers are listed under <code>data/public/tickers</code>. Each file also names its sources inside it, and manifest.json lists them all. Files hold public prices, events and fundamentals by ticker only, with no quantities, amounts or account details; a check refuses any other field before they are saved.</p>
         <div class="holdings-wrap"><table class="holdings lots pf-disclosure">
           <thead><tr><th>File</th><th>Holds</th><th>Source</th></tr></thead>
           <tbody>${BACKUP_FILES.map(f => f.parts.map(([what, id], i) => {
             const s = SOURCES[id];
-            return `<tr>${i ? '' : `<td rowspan="${f.parts.length}"><strong>${f.label}</strong><br><code>${f.id}/YYYY-MM.json</code></td>`}<td>${A.esc(what)}</td><td>${s.url ? `<a href="${s.url}" target="_blank" rel="noopener noreferrer">${A.esc(s.name)}</a>` : A.esc(s.name)}</td></tr>`;
+            return `<tr>${i ? '' : `<td rowspan="${f.parts.length}"><strong>${f.label}</strong><br><code>${f.id}/YYYY.json</code></td>`}<td>${A.esc(what)}</td><td>${s.url ? `<a href="${s.url}" target="_blank" rel="noopener noreferrer">${A.esc(s.name)}</a>` : A.esc(s.name)}</td></tr>`;
           }).join('')).join('')}</tbody>
         </table></div>
       </section>
@@ -4391,7 +4391,7 @@ export async function portfolioAction(b) {
     case 'pf-yb-clear': case 'pf-yb-auto': case 'pf-yb-apply': case 'pf-yb-undo': case 'pf-yb-undo-all': case 'pf-yb-export': case 'pf-yb-export-one': case 'pf-yb-mode': case 'pf-yb-datetol': case 'pf-yb-ignore': case 'pf-yb-unignore': return bucketsAction(b, A, bucketSources);
     case 'pf-fno-review': return reviewFnoStrategy(id);
     case 'pf-refresh': return refreshMarket(true);
-    case 'pf-repo-sync': return syncRepoData(true).then(n => { A.toast(n ? `Loaded ${A.plural(n, 'month file')} from the app's copy` : 'The app\'s copy is already loaded'); redraw(); if (A.S.route?.page === 'data') dataView(); });
+    case 'pf-repo-sync': return syncRepoData(true).then(n => { A.toast(n ? `Loaded ${A.plural(n, 'year file')} from the app's copy` : 'The app\'s copy is already loaded'); redraw(); if (A.S.route?.page === 'data') dataView(); });
     case 'pf-backup': return saveBackup();
     case 'pf-info': return showSource(id);
     case 'pf-export': return exportPdf(id);

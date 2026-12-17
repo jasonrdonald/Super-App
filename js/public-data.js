@@ -1,5 +1,5 @@
 // Public market data as files: a folder for each market and a file for each
-// month. Nothing here is personal, though the tickers show what you've followed.
+// year. Nothing here is personal, though the tickers show what you've followed.
 
 import { BACKUP_FILES, backupSources } from './disclosures.js';
 
@@ -7,9 +7,11 @@ const PUBLIC_MARKETS = Object.fromEntries(BACKUP_FILES.map(f => [f.id, f.label])
 
 const KIND = 'superapp-public-data';
 const isMonth = s => /^\d{4}-\d{2}$/.test(s);
+const isYear = s => /^\d{4}$/.test(s);
+const byDate = rows => [...rows].sort((a, b) => a.date.localeCompare(b.date));
 const round = v => Number(v.toFixed(4));
 
-function marketOf(symbol, rec) {
+export function marketOf(symbol, rec) {
   if (symbol.startsWith('US:')) return 'us-stocks';
   if (symbol.startsWith('CR:')) return 'crypto';
   if (symbol.startsWith('FX:')) return 'fx';
@@ -32,9 +34,9 @@ export function mergeMonths(old, fresh, since) {
 
 export function publicFiles(market, priceMonths, exportedAt) {
   const buckets = new Map();
-  const bucket = (name, month) => {
-    const path = `${name}/${month}.json`;
-    if (!buckets.has(path)) buckets.set(path, { kind: KIND, market: name, month, exportedAt, sources: backupSources(name), prices: {}, dividends: {}, splits: {}, quotes: {} });
+  const bucket = (name, year) => {
+    const path = `${name}/${year}.json`;
+    if (!buckets.has(path)) buckets.set(path, { kind: KIND, market: name, year, exportedAt, sources: backupSources(name), prices: {}, dividends: {}, splits: {}, quotes: {} });
     return buckets.get(path);
   };
   const push = (group, symbol, row) => { (group[symbol] ??= []).push(row); };
@@ -42,13 +44,16 @@ export function publicFiles(market, priceMonths, exportedAt) {
   for (const rec of market) {
     const name = marketOf(rec.symbol, rec);
     const { symbol, splits, dividends, eventsAt, ...quote } = rec;
-    (splits ?? []).forEach(s => push(bucket(name, s.date.slice(0, 7)).splits, symbol, s));
-    (dividends ?? []).forEach(d => push(bucket(name, d.date.slice(0, 7)).dividends, symbol, d));
-    if (Object.keys(quote).length) bucket(name, new Date(rec.quotedAt ?? exportedAt).toISOString().slice(0, 7)).quotes[symbol] = quote;
+    byDate(splits ?? []).forEach(s => push(bucket(name, s.date.slice(0, 4)).splits, symbol, s));
+    byDate(dividends ?? []).forEach(d => push(bucket(name, d.date.slice(0, 4)).dividends, symbol, d));
+    if (Object.keys(quote).length) bucket(name, new Date(rec.quotedAt ?? exportedAt).toISOString().slice(0, 4)).quotes[symbol] = quote;
   }
+  // Prices sit under each symbol by month: { "2026-01": [open, close], ... }.
   for (const { symbol, months } of priceMonths) {
     const name = marketOf(symbol, records.get(symbol));
-    for (const [month, [open, close]] of Object.entries(months)) bucket(name, month).prices[symbol] = [round(open), round(close)];
+    for (const [month, [open, close]] of Object.entries(months).sort(([a], [b]) => a.localeCompare(b))) {
+      (bucket(name, month.slice(0, 4)).prices[symbol] ??= {})[month] = [round(open), round(close)];
+    }
   }
   const files = [...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({ path, text: JSON.stringify(data) }));
   const sources = Object.fromEntries(BACKUP_FILES.map(f => [f.id, backupSources(f.id)]));
@@ -58,11 +63,17 @@ export function publicFiles(market, priceMonths, exportedAt) {
 
 /* ---------- the copy kept in the app's own repository ---------- */
 
-// Updated weekly by a scheduled job, and served with the app, so Hybrid mode only
+// Kept by scheduled jobs, and served with the app, so Hybrid mode only
 // downloads recent months. The repository is public, so only these fields may appear.
 export const REPO_PATH = 'data/public/';
-const FILE_FIELDS = ['kind', 'market', 'month', 'exportedAt', 'sources', 'prices', 'dividends', 'splits', 'quotes'];
+const FILE_FIELDS = ['kind', 'market', 'year', 'exportedAt', 'sources', 'prices', 'dividends', 'splits', 'quotes'];
 const MANIFEST_FIELDS = ['kind', 'exportedAt', 'sources', 'files'];
+// The ticker lists the scheduled jobs work from, one a market, in tickers/<market>.json.
+// Indian stocks are grouped by the narrowest Nifty index that holds them.
+export const TICKER_KIND = 'superapp-public-tickers';
+export const INDIA_GROUPS = ['nifty50', 'next50', 'mid150', 'small250', 'others'];
+const TICKER_FIELDS = ['kind', 'market', 'groupedAt', 'groups', 'tickers', 'funds'];
+const TICKER = /^[A-Za-z0-9&_.-]{1,30}$/;
 const QUOTE_FIELDS = ['price', 'change', 'changePct', 'name', 'f', 'perf', 'quotedAt', 'coinId', 'schemeCode', 'starts', 'startsAt', 'longAt', 'allStart', 'allFrom', 'members'];
 // Patterns that would mean something personal slipped in: an email address, an
 // Indian PAN, or a run of nine or more digits such as an account or phone number.
@@ -80,17 +91,33 @@ export function checkPublicFiles(files) {
   const markets = BACKUP_FILES.map(f => f.id).join('|');
   for (const { path, text } of files) {
     const bad = why => problems.push(`${path}: ${why}`);
-    if (!new RegExp(`^(manifest\\.json|(${markets})/\\d{4}-\\d{2}\\.json)$`).test(path)) { bad('unexpected file name'); continue; }
+    if (!new RegExp(`^(manifest\\.json|(${markets})/\\d{4}\\.json|tickers/(${markets})\\.json)$`).test(path)) { bad('unexpected file name'); continue; }
     let data;
     try { data = JSON.parse(text); } catch { bad('not JSON'); continue; }
+    if (path.startsWith('tickers/')) {
+      const extra = Object.keys(data).filter(k => !TICKER_FIELDS.includes(k));
+      if (extra.length) bad(`unexpected fields ${extra.join(', ')}`);
+      const odd = Object.keys(data.groups ?? {}).filter(g => !INDIA_GROUPS.includes(g));
+      if (odd.length) bad(`unknown groups ${odd.join(', ')}`);
+      const lists = [...Object.values(data.groups ?? {}), ...(data.tickers === undefined ? [] : [data.tickers])];
+      if (lists.some(l => !Array.isArray(l) || l.some(t => typeof t !== 'string' || !TICKER.test(t)))) bad('a ticker list holds something other than tickers');
+      if (data.funds !== undefined && (!Array.isArray(data.funds) || data.funds.some(f => !Number.isInteger(f?.code) || typeof f.name !== 'string' || Object.keys(f).length !== 2))) bad('malformed funds');
+      const hit = strings(data).find(s => PERSONAL.some(p => p.test(s)));
+      if (hit) bad(`text that looks personal: ${hit.slice(0, 40)}`);
+      continue;
+    }
     const extra = Object.keys(data).filter(k => !(path === 'manifest.json' ? MANIFEST_FIELDS : FILE_FIELDS).includes(k));
     if (extra.length) bad(`unexpected fields ${extra.join(', ')}`);
     for (const [symbol, quote] of Object.entries(data.quotes ?? {})) {
       const odd = Object.keys(quote).filter(k => !QUOTE_FIELDS.includes(k));
       if (odd.length) bad(`${symbol} has unexpected quote fields ${odd.join(', ')}`);
     }
-    for (const [symbol, candle] of Object.entries(data.prices ?? {})) {
-      if (!Array.isArray(candle) || candle.length !== 2 || !candle.every(Number.isFinite)) bad(`${symbol} has a malformed price`);
+    const year = path.match(/(\d{4})\.json$/)?.[1];
+    if (path !== 'manifest.json' && data.year !== year) bad('the year inside does not match the file name');
+    for (const [symbol, months] of Object.entries(data.prices ?? {})) {
+      const ok = months && typeof months === 'object' && !Array.isArray(months)
+        && Object.entries(months).every(([m, c]) => isMonth(m) && m.startsWith(year) && Array.isArray(c) && c.length === 2 && c.every(Number.isFinite));
+      if (!ok) bad(`${symbol} has a malformed price`);
     }
     for (const [group, keys] of [['dividends', ['date', 'amount']], ['splits', ['date', 'num', 'den']]]) {
       for (const [symbol, rows] of Object.entries(data[group] ?? {})) {
@@ -112,7 +139,7 @@ export async function loadRepoFiles({ since = 0, base = REPO_PATH, get = url => 
   if (manifest?.kind !== `${KIND}-manifest` || !Array.isArray(manifest.files)) return null;
   const exportedAt = Date.parse(manifest.exportedAt) || 0;
   if (exportedAt <= since) return { exportedAt, files: 0, parsed: [] };
-  const paths = manifest.files.filter(p => /^[a-z-]+\/\d{4}-\d{2}\.json$/.test(p));
+  const paths = manifest.files.filter(p => /^[a-z-]+\/\d{4}\.json$/.test(p));
   const parsed = [];
   for (let i = 0; i < paths.length; i += 12) {
     const batch = await Promise.all(paths.slice(i, i + 12).map(p => get(`${base}${p}`).then(r => (r.ok ? r.json() : null)).catch(() => null)));
@@ -143,14 +170,17 @@ export function applyPublicFiles(parsed, market, priceMonths, { keepAge = false 
   };
   let used = 0;
   for (const file of parsed) {
-    if (file?.kind !== KIND || !isMonth(file.month) || !PUBLIC_MARKETS[file.market]) continue;
+    if (file?.kind !== KIND || !isYear(file.year) || !PUBLIC_MARKETS[file.market]) continue;
     used++;
     const at = Date.parse(file.exportedAt) || 0;
-    for (const [symbol, candle] of Object.entries(file.prices ?? {})) {
-      if (!Array.isArray(candle) || candle.length !== 2 || !candle.every(Number.isFinite)) continue;
+    for (const [symbol, months] of Object.entries(file.prices ?? {})) {
+      if (!months || typeof months !== 'object') continue;
       const rec = { ...(changed.priceMonths.get(symbol) ?? series.get(symbol) ?? { symbol, months: {}, at: 0 }) };
       rec.months = { ...rec.months };
-      if (at >= (startAt.get(symbol) ?? 0) || !rec.months[file.month]) rec.months[file.month] = candle;
+      for (const [month, candle] of Object.entries(months)) {
+        if (!isMonth(month) || !Array.isArray(candle) || candle.length !== 2 || !candle.every(Number.isFinite)) continue;
+        if (at >= (startAt.get(symbol) ?? 0) || !rec.months[month]) rec.months[month] = candle;
+      }
       if (!keepAge) rec.at = Math.max(rec.at, at);
       changed.priceMonths.set(symbol, rec);
     }

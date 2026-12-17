@@ -1,0 +1,20 @@
+{
+  "kind": "superapp-public-tickers",
+  "market": "us-stocks",
+  "tickers": [
+    "AAPL",
+    "AMZN",
+    "BRK.B",
+    "BYDDY",
+    "GE",
+    "GEV",
+    "GOOG",
+    "META",
+    "MSFT",
+    "MTUM",
+    "NVDA",
+    "PLTR",
+    "QQQ",
+    "TSLA"
+  ]
+}

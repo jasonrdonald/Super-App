@@ -1,0 +1,30 @@
+{
+  "kind": "superapp-public-tickers",
+  "market": "mutual-funds",
+  "funds": [
+    {
+      "code": 118551,
+      "name": "FRANKLIN INDIA FEEDER - FRANKLIN U.S. OPPORTUNITIES FUND - DIRECT PLAN"
+    },
+    {
+      "code": 116632,
+      "name": "FRANKLIN U.S. OPPORTUNITIES EQUITY ACTIVE FUND OF FUNDS - IDCW PAYOUT"
+    },
+    {
+      "code": 117619,
+      "name": "ICICI PRUDENTIAL US BLUECHIP EQUITY FUND REGULAR IDCW PAYOUT"
+    },
+    {
+      "code": 148382,
+      "name": "MOTILAL OSWAL S AND P 500 INDEX FUND REGULAR GROWTH"
+    },
+    {
+      "code": 148381,
+      "name": "MOTILAL OSWAL S&P 500 INDEX FUND - DIRECT PLAN"
+    },
+    {
+      "code": 100851,
+      "name": "NIPPON INDIA LIQUID FUND - GROWTH PLAN - GROWTH OPTION"
+    }
+  ]
+}

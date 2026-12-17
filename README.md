@@ -63,8 +63,8 @@ The app only requests `drive.file`, so it can see only the files it creates, not
 | `js/yahoo.js` | Reads portfolio tracker CSVs, reconciles them with brokers and writes corrected files |
 | `js/buckets-view.js` | Portfolio buckets: each bucket, the reconciliation and fixes |
 | `js/retirals-view.js` | The Retirals section |
-| `js/public-data.js` | Public data as month files by market: building, checking, loading the served copy and merging |
-| `scripts/update-public-data.mjs` | Weekly job that refreshes the public data copy in `data/public` |
+| `js/public-data.js` | Public data as year files by market: building, checking, loading the served copy and merging |
+| `scripts/update-public-data.mjs` | Scheduled jobs for the public data copy in `data/public`: a weekly update of recent months and a monthly rebuild |
 | `js/disclosures.js` | Every outside data source and the figures it feeds, shown on the Disclosure page |
 | `js/ratings.js` | Rules for grouping holdings by market cap, momentum, quality and growth |
 | `js/tickers.js` | Matches company names in broker files to tickers |
