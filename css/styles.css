@@ -454,6 +454,10 @@ a { color: inherit; text-decoration: none; }
   .stats.five > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 .pf-account { padding-right: 12px; }
+.pf-account .card-title .pf-flag { display: inline-block; vertical-align: -1px; margin-right: 7px; }
+.pf-market-head { grid-column: 1 / -1; justify-content: flex-start; }
+.pf-market-head > span { display: inline-flex; align-items: center; gap: 7px; }
+.pf-accounts > .pf-market-head:not(:first-child) { padding-top: 14px; }
 .pf-start { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 14px; }
 .pf-or { padding-top: 10px; border-top: 1px solid var(--border); }
 .pf-or .muted.small { margin: 0 0 8px; }

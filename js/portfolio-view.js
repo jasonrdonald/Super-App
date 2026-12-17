@@ -687,6 +687,8 @@ function tickerStrip(markets) {
 
 // Which benchmarks suit a broker: its own market's.
 const accountMarkets = account => (account.kind === 'crypto' ? ['crypto'] : isUsd(account) ? ['us'] : ['in']);
+// Brokers by market, India first, then US, then crypto, each in the order added.
+const accountGroups = list => MARKET_GROUPS.map(g => ({ ...g, items: list.filter(a => accountMarkets(a)[0] === g.id) })).filter(g => g.items.length);
 
 function eventSymbols() {
   const t = Date.now();
@@ -1331,18 +1333,18 @@ function homeView(r) {
         <div class="status" id="pf-status">${statusLine()}</div>
         ${fxNote(list)}
         <input id="pf-restore" type="file" accept=".json,application/json" hidden>
-        <div class="rows pf-accounts">${list.map(a => {
+        <div class="rows pf-accounts">${accountGroups(list).map(g => `<div class="section-label pf-market-head"><span>${MARKET_MARK[g.id]}${g.label}</span></div>${g.items.map(a => {
           const { summary: s, held } = computed(a);
           const rupees = isUsd(a) && fxRate() ? money(s.value * fxRate()) : '';
           shown = a.currency ?? CONFIG.currency;
           const card = `<a class="sub pf-account" href="${accountPath(a.id)}">
-            <span class="sub-main"><span class="sub-text"><span class="card-title">${A.esc(a.name)}</span>
+            <span class="sub-main"><span class="sub-text"><span class="card-title">${MARKET_MARK[g.id]}${A.esc(a.name)}</span>
             <span class="card-meta">${A.esc(a.broker)} · ${KINDS[a.kind]} · ${A.plural(held.length, 'holding')}${rupees ? ` · ${rupees}` : ''}</span></span></span>
             <span class="pay-side"><span class="pay-amount">${money(s.value)}</span><span class="pf-delta ${tone(s.gain)}">${money(s.gain, true)} (${pct(s.gainPct)})</span>${cardChange(s)}</span>
           </a>`;
           shown = CONFIG.currency;
           return card;
-        }).join('')}
+        }).join('')}`).join('')}
         <a class="pf-add-row" href="${HOME}/add">${icon('plus')}<span>Add broker account</span></a></div>
       </div>`
     : `<div class="empty">${icon('pie')}<p>Add a broker account for your stocks, mutual funds or crypto, then load its tradebooks.</p><div class="pf-start">${backupButtons(add)}</div></div>`;
@@ -1594,7 +1596,11 @@ function summaryTable(c) {
   </table></div>`;
 }
 
+// Index, sector, market cap and the ratings are about stocks, so a crypto broker's
+// holdings stay in one list, whatever grouping is chosen for the others.
+let groupsOff = false;
 const groupKey = () => {
+  if (groupsOff) return 'asset';
   const key = A.ls.get('pfGroupBy', 'asset');
   return GROUPINGS[key] ? key : 'asset';
 };
@@ -1606,7 +1612,9 @@ let membersLoading = false;
 const syncMembers = () => setIndexMembers(A.S.market.find(m => m.symbol === MEMBERS_KEY)?.members);
 async function refreshMembers() {
   const rec = A.S.market.find(m => m.symbol === MEMBERS_KEY);
-  if (membersLoading || Date.now() - (rec?.quotedAt ?? 0) < EVENTS_MAX_AGE) return;
+  // Lists missing despite a recent check mean they were lost, so they download again.
+  const have = Object.values(rec?.members ?? {}).some(l => l?.length);
+  if (membersLoading || (have && Date.now() - (rec?.quotedAt ?? 0) < EVENTS_MAX_AGE)) return;
   membersLoading = true;
   try {
     const members = await indexMembers();
@@ -1664,8 +1672,23 @@ function reconChip(account, c) {
   return `<a class="btn sm" href="${accountPath(account.id)}/reconcile">${icon(bad ? 'alert' : 'check')}<span>${label}</span></a>`;
 }
 
+// The table view and Columns buttons.
+const tableTools = () => `${viewToggle()}${tableView() === 'all' ? `<button class="btn sm" data-act="pf-columns">${icon('columns')}<span>Columns</span></button>` : ''}`;
+
+// Group by with the table tools. With no grouping, as for a crypto broker, the
+// tools sit on the Sort row instead.
+function groupRow(summary) {
+  if (groupsOff) return '';
+  return `<div class="pf-sort">
+        <label for="pf-group">Group by</label>
+        <select class="select" id="pf-group">${Object.entries(GROUPINGS).map(([k, g]) => `<option value="${k}"${k === groupKey() ? ' selected' : ''}>${g.label}</option>`).join('')}</select>
+        ${summary ? '' : tableTools()}
+      </div>`;
+}
+
 // The holdings page shared by each broker and the consolidated view, where account is null.
 function holdingsBody(account, c, { filter = '', notes = '', tools = '', summary = false }) {
+  groupsOff = account?.kind === 'crypto';
   const tabs = Object.entries(ASSETS).filter(([, a]) => c.lines.some(l => a.groups.includes(l.group)));
   if (!tabs.some(([k]) => k === V.asset)) V.asset = 'all';
   if (!columns().some(col => col.key === V.sort)) V.sort = 'value';
@@ -1691,12 +1714,9 @@ function holdingsBody(account, c, { filter = '', notes = '', tools = '', summary
         <label for="pf-sort">Sort by</label>
         <select class="select" id="pf-sort">${columns().map(col => `<option value="${col.key}"${col.key === V.sort ? ' selected' : ''}>${col.label}</option>`).join('')}</select>
         <button class="btn sm" id="pf-dir">${sortDirLabel()}</button>
+        ${groupsOff ? tableTools() : ''}
       </div>`}
-      <div class="pf-sort">
-        <label for="pf-group">Group by</label>
-        <select class="select" id="pf-group">${Object.entries(GROUPINGS).map(([k, g]) => `<option value="${k}"${k === groupKey() ? ' selected' : ''}>${g.label}</option>`).join('')}</select>
-        ${summary ? '' : `${viewToggle()}${tableView() === 'all' ? `<button class="btn sm" data-act="pf-columns">${icon('columns')}<span>Columns</span></button>` : ''}`}
-      </div>
+      ${groupRow(summary)}
       <div id="pf-table">${summary ? summaryTable(c) : holdingsTable(account, c)}</div>`;
 }
 
@@ -1713,7 +1733,7 @@ function bindHoldings(table, again) {
     draw();
   };
   A.$('#pf-sort')?.addEventListener('change', e => sortBy(e.target.value));
-  A.$('#pf-group').addEventListener('change', e => { A.ls.set('pfGroupBy', e.target.value); draw(); if (['index', 'asset'].includes(e.target.value)) refreshMembers(); });
+  A.$('#pf-group')?.addEventListener('change', e => { A.ls.set('pfGroupBy', e.target.value); draw(); if (['index', 'asset'].includes(e.target.value)) refreshMembers(); });
   A.$('#pf-dir')?.addEventListener('click', () => { V.dir = -V.dir; draw(); });
   A.$('#pf-q')?.addEventListener('input', e => { V.q = e.target.value; draw(); });
   A.view.querySelectorAll('[data-show]').forEach(b => b.addEventListener('click', () => { V.show = b.dataset.show; again(); }));

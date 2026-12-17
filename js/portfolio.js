@@ -583,6 +583,15 @@ export function cleanMarket(x) {
     if (Object.keys(starts).length) out.starts = starts;
   }
   if (Number.isFinite(x.longAt)) out.longAt = x.longAt;
+  if (Number.isFinite(x.startsAt)) out.startsAt = x.startsAt;
+  // A market strip ticker's first monthly price, for its All change.
+  if (Number.isFinite(x.allStart) && x.allStart > 0) out.allStart = x.allStart;
+  if (typeof x.allFrom === 'string') out.allFrom = text(x.allFrom, 10);
+  // Nifty index member lists, by index id, for the Index grouping.
+  if (x.members && typeof x.members === 'object') {
+    const members = Object.fromEntries(Object.entries(x.members).filter(([, l]) => Array.isArray(l)).map(([id, l]) => [text(id, 20), l.filter(s => typeof s === 'string').map(s => text(s, 40))]));
+    if (Object.keys(members).length) out.members = members;
+  }
   if (typeof x.coinId === 'string') out.coinId = text(x.coinId, 80);
   if (x.perf && typeof x.perf === 'object') {
     const perf = Object.fromEntries(CHANGE_PERIODS.filter(k => Number.isFinite(x.perf[k])).map(k => [k, x.perf[k]]));
