@@ -1,0 +1,70 @@
+# Refreshes the public market data copy in data/public every week, then redeploys
+# the site so the app's Hybrid mode picks it up. Only public prices, splits,
+# dividends and fundamentals by ticker are written, and the update script refuses
+# any file that fails its privacy check.
+name: Update public data
+
+on:
+  schedule:
+    # Saturdays at 02:30 UTC (08:00 in India), after the week's markets close.
+    - cron: '30 2 * * 6'
+  workflow_dispatch:
+    inputs:
+      months:
+        description: 'Months to download again'
+        default: '3'
+      add:
+        description: 'New tickers, comma separated: an NSE symbol, US:<symbol>, CR:<coin>'
+        default: ''
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: public-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download recent months
+        env:
+          MONTHS: ${{ inputs.months || '3' }}
+          ADD: ${{ inputs.add || '' }}
+        run: node scripts/update-public-data.mjs --months "$MONTHS" --add "$ADD"
+
+      # Optional: a repository secret named PERSONAL_DATA_PATTERN holding an
+      # extended regex of your own identifiers. The job fails if any file matches.
+      - name: Check for personal data
+        env:
+          PATTERN: ${{ secrets.PERSONAL_DATA_PATTERN }}
+        run: |
+          if [ -n "$PATTERN" ] && grep -rIqiE "$PATTERN" data/public; then
+            echo "A public data file matches the personal data pattern; nothing was committed."
+            exit 1
+          fi
+
+      - name: Commit and redeploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add data/public
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update public data $(date -u +%Y-%m-%d)"
+          git push
+          # A push made by this job doesn't start other workflows, so ask for the deploy.
+          gh workflow run jekyll-gh-pages.yml --ref "${{ github.ref_name }}"

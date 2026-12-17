@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.59.0**.
+Version described: **1.60.0**.
 
 ---
 
@@ -60,6 +60,7 @@ flowchart LR
 ```
 
 - **Hosting:** GitHub Pages. The workflow `.github/workflows/jekyll-gh-pages.yml` publishes the repository root on every push to `main`.
+- **Public data copy:** `data/public/` holds public market data as one file per market per month. The weekly workflow `.github/workflows/public-data.yml` runs `scripts/update-public-data.mjs`, which downloads the last few months for the tickers already there, checks every file with `checkPublicFiles` (allowed fields only, and no text that looks like an email, tax ID or long number), commits the result and starts a Pages deploy. In Hybrid mode the app reads this copy for older months; the service worker leaves `data/public/` to the network.
 - **Local serving:** `serve.ps1`, a minimal static server on `localhost:8080` with `no-cache` headers. The `.claude/launch.json` file defines the preview server.
 
 ---
@@ -106,7 +107,7 @@ js/
   fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L, legs, strategy detection and capital estimates
   tickers.js             Company name → ticker matching
   market.js              All public market-data fetches
-  public-data.js         Market data as per-month files; zip/unzip for public-data backups
+  public-data.js         Market data as per-month files: build, privacy check, load the served copy, merge; zip writer
   portfolio-report.js    Print-ready A4 HTML for Save as PDF
   import-log.js          Data-import timeline entries
   disclosures.js         Registry of sources, backup contents and data points
@@ -294,7 +295,7 @@ flowchart LR
 | Bank statements | `xlsx.js` or `pdf-text.js` → `bank.parseBankStatement` | `bankAccounts`, `bankStatements` |
 | Loan schedules, and revised schedules after a rate change | `pdf-text.js` or `xlsx.js` → `loan.parseSchedule` / `loan.parseRevision` → `applyRevision` | `loans` |
 | App backup JSON | `JSON.parse` → `importData` (merge or replace) | every backed-up store |
-| Public-data zip | `public-data.unzipFiles` → `applyPublicFiles` | `market`, `priceMonths` |
+| Public data copy (`data/public/`, Hybrid mode) | `public-data.loadRepoFiles` → `applyPublicFiles` with `keepAge` | `market`, `priceMonths` |
 
 **Portfolio engine (`portfolio.js`):**
 
@@ -325,7 +326,7 @@ Each fetch is recorded in the import log as a `public` entry.
 | **App backup** (`superapp-backup-YYYY-MM-DD.json`) | `snapshot()` of every personal store, with `app: 'superapp-notes'` as the file marker. It can be downloaded, shared through the Web Share API, or uploaded to Drive. |
 | **Google Drive** | Google Identity Services token flow with the `drive.file` scope, so the app can only see files it created. Optional auto-backup runs 30 s after a change, and again when the page is hidden. |
 | **Restore** | Merge (for each id, the newer `updatedAt` wins; nothing local is deleted) or Replace (a copy of the current data downloads first, then personal stores are cleared). Market data is kept either way. |
-| **Public-data backup** | `public-data.js` writes market data as one file per market per month, zipped. |
+| **Public data copy** | Not made in the app: the weekly workflow writes it to `data/public/` with `publicFiles`. |
 | **PDF reports** | `portfolio-report.js` builds print-ready A4 HTML in a hidden iframe. The browser's Save as PDF does the rest. |
 | **Excel** | `xlsx-write.js` writes consolidated holdings by broker with typed, summable cells, a frozen and filterable header, and totals. |
 
@@ -355,7 +356,8 @@ Each fetch is recorded in the import log as a `public` entry.
 | Own PDF and xlsx readers and writers | Statements stay on the device. No third-party code handles financial files. | Only text-based PDFs work; scanned ones return nothing. Formats are supported as they are met. |
 | Dues computed, not stored | A payment plan is the single source of truth. Only paid dues are stored as records. | Summaries are recomputed on every render, which is cheap at personal scale. |
 | FIFO replay instead of storing positions | Matches how Indian brokers and tax rules match sells to buys. Splits and demergers stay correct after the fact. | Every holding is replayed when trades change. `portfolioChanged()` clears the cached results. |
-| Public data kept out of backups | Backups stay small and personal. Market data can be fetched again. | After a restore on a new device, the first view needs a refresh, or a public-data zip. |
+| Public data kept out of backups | Backups stay small and personal. Market data can be fetched again. | After a restore on a new device, the first view needs a refresh. |
+| A public data copy in the repository | Hybrid mode downloads only recent months, and a new device starts with history. | The copy is public, so it holds ticker-level market data only, and lists the tickers it covers. |
 | A relay for some public sources | Some sites block requests from web pages. | The app depends on a free relay, with a fallback, and sources are disclosed in the app. |
 | Last 4 digits only | Limits the harm if a backup leaks. | Statements for the same account are matched by the last 4 digits plus the provider. |
 

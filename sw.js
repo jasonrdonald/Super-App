@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION when shipping changes so clients update.
-const VERSION = 'v1.59.0';
+const VERSION = 'v1.60.0';
 const CACHE = `notes-${VERSION}`;
 const ASSETS = [
   './',
@@ -63,10 +63,13 @@ self.addEventListener('activate', e => {
   );
 });
 
-// Stale-while-revalidate for same-origin files; Google APIs go straight to the network.
+// Stale-while-revalidate for same-origin files; Google APIs and the public data copy go straight to the network.
 self.addEventListener('fetch', e => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  // The public data copy changes weekly and has its own check, so it isn't cached here.
+  if (url.pathname.includes('/data/public/')) return;
   e.respondWith(caches.open(CACHE).then(async cache => {
     const cached = await cache.match(req, { ignoreSearch: true })
       || (req.mode === 'navigate' ? await cache.match('index.html') : undefined);

@@ -56,9 +56,76 @@ export function publicFiles(market, priceMonths, exportedAt) {
   return [{ path: 'manifest.json', text: JSON.stringify(manifest, null, 2) }, ...files];
 }
 
+/* ---------- the copy kept in the app's own repository ---------- */
+
+// Updated weekly by a scheduled job, and served with the app, so Hybrid mode only
+// downloads recent months. The repository is public, so only these fields may appear.
+export const REPO_PATH = 'data/public/';
+const FILE_FIELDS = ['kind', 'market', 'month', 'exportedAt', 'sources', 'prices', 'dividends', 'splits', 'quotes'];
+const MANIFEST_FIELDS = ['kind', 'exportedAt', 'sources', 'files'];
+const QUOTE_FIELDS = ['price', 'change', 'changePct', 'name', 'f', 'perf', 'quotedAt', 'coinId', 'schemeCode', 'starts', 'startsAt', 'longAt', 'allStart', 'allFrom', 'members'];
+// Patterns that would mean something personal slipped in: an email address, an
+// Indian PAN, or a run of nine or more digits such as an account or phone number.
+const PERSONAL = [/[\w.+-]+@[\w-]+\.[\w.]+/, /\b[A-Z]{5}\d{4}[A-Z]\b/, /\d{9,}/];
+
+// Lists what's wrong with a set of files before they're published, or nothing.
+export function checkPublicFiles(files) {
+  const problems = [];
+  const strings = (v, out = []) => {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach(x => strings(x, out));
+    else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => { out.push(k); strings(x, out); });
+    return out;
+  };
+  const markets = BACKUP_FILES.map(f => f.id).join('|');
+  for (const { path, text } of files) {
+    const bad = why => problems.push(`${path}: ${why}`);
+    if (!new RegExp(`^(manifest\\.json|(${markets})/\\d{4}-\\d{2}\\.json)$`).test(path)) { bad('unexpected file name'); continue; }
+    let data;
+    try { data = JSON.parse(text); } catch { bad('not JSON'); continue; }
+    const extra = Object.keys(data).filter(k => !(path === 'manifest.json' ? MANIFEST_FIELDS : FILE_FIELDS).includes(k));
+    if (extra.length) bad(`unexpected fields ${extra.join(', ')}`);
+    for (const [symbol, quote] of Object.entries(data.quotes ?? {})) {
+      const odd = Object.keys(quote).filter(k => !QUOTE_FIELDS.includes(k));
+      if (odd.length) bad(`${symbol} has unexpected quote fields ${odd.join(', ')}`);
+    }
+    for (const [symbol, candle] of Object.entries(data.prices ?? {})) {
+      if (!Array.isArray(candle) || candle.length !== 2 || !candle.every(Number.isFinite)) bad(`${symbol} has a malformed price`);
+    }
+    for (const [group, keys] of [['dividends', ['date', 'amount']], ['splits', ['date', 'num', 'den']]]) {
+      for (const [symbol, rows] of Object.entries(data[group] ?? {})) {
+        if (!Array.isArray(rows) || rows.some(r => Object.keys(r).some(k => !keys.includes(k)))) bad(`${symbol} has malformed ${group}`);
+      }
+    }
+    const hit = strings(data).find(s => PERSONAL.some(p => p.test(s)));
+    if (hit) bad(`text that looks personal: ${hit.slice(0, 40)}`);
+  }
+  return problems;
+}
+
+// The repository copy, or null when there is none. Only files the manifest lists are read.
+// Files are only read when the copy is newer than since.
+export async function loadRepoFiles({ since = 0, base = REPO_PATH, get = url => fetch(url, { cache: 'no-cache' }) } = {}) {
+  const res = await get(`${base}manifest.json`);
+  if (!res.ok) return null;
+  const manifest = await res.json();
+  if (manifest?.kind !== `${KIND}-manifest` || !Array.isArray(manifest.files)) return null;
+  const exportedAt = Date.parse(manifest.exportedAt) || 0;
+  if (exportedAt <= since) return { exportedAt, files: 0, parsed: [] };
+  const paths = manifest.files.filter(p => /^[a-z-]+\/\d{4}-\d{2}\.json$/.test(p));
+  const parsed = [];
+  for (let i = 0; i < paths.length; i += 12) {
+    const batch = await Promise.all(paths.slice(i, i + 12).map(p => get(`${base}${p}`).then(r => (r.ok ? r.json() : null)).catch(() => null)));
+    parsed.push(...batch.filter(Boolean));
+  }
+  return { exportedAt, files: paths.length, parsed };
+}
+
 // Newer files win. An older file only fills months and events missing here, so
 // restoring an old backup can't undo newer data. Returns only what changed.
-export function applyPublicFiles(parsed, market, priceMonths) {
+// With keepAge, data keeps its age, so the app still downloads recent months as
+// if nothing had loaded: the repository copy only stands in for older ones.
+export function applyPublicFiles(parsed, market, priceMonths, { keepAge = false } = {}) {
   const records = new Map(market.map(m => [m.symbol, m]));
   const series = new Map(priceMonths.map(m => [m.symbol, m]));
   const startAt = new Map(priceMonths.map(m => [m.symbol, m.at]));
@@ -72,7 +139,7 @@ export function applyPublicFiles(parsed, market, priceMonths) {
     const newer = at >= (records.get(rec.symbol)?.eventsAt ?? 0);
     const kept = (rec[field] ?? []).filter(x => !(newer && rows.some(r => r.date === x.date)));
     rec[field] = [...kept, ...rows.filter(r => !kept.some(x => x.date === r.date))];
-    rec.eventsAt = Math.max(rec.eventsAt ?? 0, at);
+    if (!keepAge) rec.eventsAt = Math.max(rec.eventsAt ?? 0, at);
   };
   let used = 0;
   for (const file of parsed) {
@@ -84,7 +151,7 @@ export function applyPublicFiles(parsed, market, priceMonths) {
       const rec = { ...(changed.priceMonths.get(symbol) ?? series.get(symbol) ?? { symbol, months: {}, at: 0 }) };
       rec.months = { ...rec.months };
       if (at >= (startAt.get(symbol) ?? 0) || !rec.months[file.month]) rec.months[file.month] = candle;
-      rec.at = Math.max(rec.at, at);
+      if (!keepAge) rec.at = Math.max(rec.at, at);
       changed.priceMonths.set(symbol, rec);
     }
     for (const [symbol, rows] of Object.entries(file.dividends ?? {})) dated(recordOf(symbol), 'dividends', rows, at);
@@ -92,7 +159,7 @@ export function applyPublicFiles(parsed, market, priceMonths) {
     for (const [symbol, quote] of Object.entries(file.quotes ?? {})) {
       const rec = recordOf(symbol);
       if (!rec.quotedAt || (quote.quotedAt ?? 0) >= rec.quotedAt) Object.assign(rec, quote);
-      rec.eventsAt = Math.max(rec.eventsAt ?? 0, at);
+      if (!keepAge) rec.eventsAt = Math.max(rec.eventsAt ?? 0, at);
     }
   }
   return { used, market: [...changed.market.values()], priceMonths: [...changed.priceMonths.values()] };
@@ -163,32 +230,4 @@ export function zipFiles(files, root) {
   }
   const size = central.reduce((n, b) => n + b.length, 0);
   return new Blob([...parts, ...central, le([0x06054b50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [offset, 4], [0, 2])], { type: 'application/zip' });
-}
-
-// Reads the zips above, and ones made by other tools, which usually compress.
-export async function unzipFiles(buffer) {
-  const view = new DataView(buffer);
-  let end = buffer.byteLength - 22;
-  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
-  if (end < 0) throw new Error('Not a zip file');
-  const count = view.getUint16(end + 10, true);
-  let at = view.getUint32(end + 16, true);
-  const dec = new TextDecoder();
-  const out = [];
-  for (let i = 0; i < count; i++) {
-    const method = view.getUint16(at + 10, true);
-    const packed = view.getUint32(at + 20, true);
-    const nameLength = view.getUint16(at + 28, true);
-    const local = view.getUint32(at + 42, true);
-    const name = dec.decode(new Uint8Array(buffer, at + 46, nameLength));
-    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
-    if (!name.endsWith('.json')) continue;
-    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
-    const bytes = new Uint8Array(buffer, start, packed);
-    const text = method === 8
-      ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
-      : dec.decode(bytes);
-    out.push({ name, text });
-  }
-  return out;
 }

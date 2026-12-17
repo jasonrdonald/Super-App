@@ -5,8 +5,8 @@ import { shortAmounts, shortMoney } from './format.js';
 import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
 import { parseBrokerFile } from './portfolio-import.js';
 import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, MARGIN_RATES, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
-import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, setOffline, marketTickers, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
-import { mergeMonths, publicFiles, applyPublicFiles, publicSummary, zipFiles, unzipFiles } from './public-data.js';
+import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, marketTickers, BENCHMARKS, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
+import { mergeMonths, applyPublicFiles, publicSummary, loadRepoFiles } from './public-data.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
 import { createMilestones } from './milestones.js';
 import { reportHtml, printReport } from './portfolio-report.js';
@@ -176,7 +176,6 @@ let firstVisit = true;
 let A;
 export function initPortfolio(helpers) {
   A = helpers;
-  setOffline(dataMode() === 'backup');
 }
 
 const cache = new Map();
@@ -579,7 +578,7 @@ async function refreshTickers() {
   // While a page with the strip stays open, it checks back every few minutes for the next hour's data.
   tickersTimer ??= setInterval(() => { if (document.visibilityState === 'visible' && A.$('.pf-tickers')) refreshTickers(); }, 5 * 60 * 1000);
   const t = Date.now();
-  if (tickersLoading || dataMode() === 'backup' || t - A.ls.get('pfTickersAt', 0) < TICKERS_MAX_AGE) return;
+  if (tickersLoading || t - A.ls.get('pfTickersAt', 0) < TICKERS_MAX_AGE) return;
   tickersLoading = true;
   try {
     // The coins' 6M and YTD need a call each that the free service limits, so they're kept a day.
@@ -610,7 +609,7 @@ async function refreshTickers() {
 // their first monthly price from Yahoo instead, once, as it never changes.
 let allLoading = false;
 async function fillAllStarts() {
-  if (allLoading || dataMode() === 'backup') return;
+  if (allLoading) return;
   const due = MARKET_TICKERS.filter(x => x.yahooAll && !(A.S.market.find(m => m.symbol === tickerKey(x.id))?.allStart > 0));
   if (!due.length) return;
   allLoading = true;
@@ -715,10 +714,11 @@ function eventSymbols() {
 }
 
 // The relay allows about 20 calls a minute, so a first load runs in the background.
-const dataMode = () => A.ls.get('pfDataSource', 'internet');
+// Hybrid, the default, takes older months from the copy served with the app.
+const dataMode = () => (A.ls.get('pfDataSource', 'hybrid') === 'internet' ? 'internet' : 'hybrid');
 const recentMonths = () => A.ls.get('pfDataRecent', 12);
 
-// Hybrid mode's first internet month. Earlier months come from the backup.
+// Hybrid mode's first internet month. Earlier months come from the app's copy.
 function recentCutoff() {
   if (dataMode() !== 'hybrid') return null;
   const now = new Date();
@@ -727,7 +727,7 @@ function recentCutoff() {
 }
 
 async function refreshEvents() {
-  if (job.running || dataMode() === 'backup') return;
+  if (job.running) return;
   const list = eventSymbols();
   if (!list.length) return refreshMonthly();
   Object.assign(job, { running: true, done: 0, total: list.length, failed: 0, what: 'splits and dividends' });
@@ -739,7 +739,7 @@ async function refreshEvents() {
       const us = symbol.startsWith(US_PREFIX);
       const rec = A.S.market.find(m => m.symbol === symbol);
       const cut = recentCutoff();
-      const since = cut && rec?.eventsAt ? `${cut}-01` : null;
+      const since = cut && (rec?.eventsAt || rec?.splits || rec?.dividends) ? `${cut}-01` : null;
       const events = await stockEvents(us ? symbol.slice(US_PREFIX.length) : symbol, since ?? `${Number(from.slice(0, 4)) - 1}-01-01`, us);
       const older = list => (since ? (list ?? []).filter(x => x.date < since) : []);
       await db.put('market', saveMarket(symbol, { splits: [...older(rec?.splits), ...(events?.splits ?? [])], dividends: [...older(rec?.dividends), ...(events?.dividends ?? [])], eventsAt: Date.now() }));
@@ -766,15 +766,6 @@ function logJob(source, what) {
 
 const showMarketHistory = () => A.ls.get('pfTimelineMarket', false);
 
-const BENCHMARKS = {
-  nifty50: ['Nifty 50', '^NSEI'],
-  next50: ['Nifty Next 50', '^NSMIDCP'],
-  mid150: ['Nifty Midcap 150', 'NIFTYMIDCAP150.NS'],
-  nasdaq100: ['Nasdaq 100', '^NDX'],
-  sp500: ['S&P 500', '^GSPC'],
-  small250: ['Nifty Smallcap 250', 'NIFTYSMLCAP250.NS'],
-  nifty500: ['Nifty 500', '^CRSLDX'],
-};
 const benchmarkKey = id => `IX:${id}`;
 const SECTOR_PE_KEY = 'IX:sectorpe';
 // Named as in NSE's closing file. Microcap 250 has a P/E there but no monthly history.
@@ -804,7 +795,7 @@ function monthlySymbols() {
 }
 
 async function refreshMonthly() {
-  if (job.running || dataMode() === 'backup') return;
+  if (job.running) return;
   const list = monthlySymbols();
   if (!list.length) return;
   Object.assign(job, { running: true, done: 0, total: list.length, failed: 0, what: 'monthly prices' });
@@ -812,7 +803,7 @@ async function refreshMonthly() {
   for (const x of list) {
     const started = Date.now();
     try {
-      // Hybrid fetches from the cutoff, or from the backup's last month if that's older.
+      // Hybrid fetches from the cutoff, or from the copy's last month if that's older.
       const known = A.S.priceMonths.find(m => m.symbol === x.key)?.months ?? {};
       const keys = Object.keys(known).sort();
       const cut = recentCutoff();
@@ -842,7 +833,7 @@ let peWanted = false, peLoaded = false;
 
 // When the Metrics report first opens, as this means one file a month back to your first buy.
 async function refreshPeHistory() {
-  if (!peWanted || peLoaded || job.running || dataMode() === 'backup') return;
+  if (!peWanted || peLoaded || job.running) return;
   const lots = accounts().filter(a => a.kind === 'stock' && !isUsd(a)).flatMap(a => [...computed(a).positions.values()].flatMap(p => p.lots));
   const first = lots.reduce((d, l) => (l.date < d ? l.date : d), '9999').slice(0, 7);
   const now = monthKey(new Date().toISOString());
@@ -876,11 +867,46 @@ async function refreshPeHistory() {
   redraw();
 }
 
+// Hybrid mode's older months: the copy served with the app, updated weekly. It is
+// checked at most every 6 hours, and only read in full when it has changed.
+const REPO_CHECK_MS = 6 * 60 * 60 * 1000;
+let repoSyncing = null;
+function syncRepoData(force) {
+  if (dataMode() !== 'hybrid' || (!force && Date.now() - A.ls.get('pfRepoCheckedAt', 0) < REPO_CHECK_MS)) return Promise.resolve(0);
+  repoSyncing ??= (async () => {
+    try {
+      const copy = await loadRepoFiles({ since: A.ls.get('pfRepoDataAt', 0) });
+      A.ls.set('pfRepoCheckedAt', Date.now());
+      if (!copy?.parsed.length) return 0;
+      const { used, market, priceMonths } = applyPublicFiles(copy.parsed, A.S.market, A.S.priceMonths, { keepAge: true });
+      const clean = market.map(cleanMarket).filter(Boolean);
+      const bySymbol = new Map(clean.map(m => [m.symbol, m]));
+      A.S.market = [...A.S.market.filter(m => !bySymbol.has(m.symbol)), ...clean];
+      const series = new Map(priceMonths.map(m => [m.symbol, m]));
+      A.S.priceMonths = [...A.S.priceMonths.filter(m => !series.has(m.symbol)), ...priceMonths];
+      await db.putMany('market', clean);
+      await db.putMany('priceMonths', priceMonths);
+      A.ls.set('pfRepoDataAt', copy.exportedAt);
+      invalidate();
+      const months = priceMonths.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0);
+      const lastMonth = priceMonths.flatMap(m => Object.keys(m.months ?? {})).sort().at(-1);
+      logImport({
+        category: 'public', source: 'App\'s public data copy', what: `${A.plural(used, 'month file')} loaded`, points: clean.length + months,
+        detail: `${A.plural(new Set([...bySymbol.keys(), ...series.keys()]).size, 'ticker')}, copy of ${day(isoDay(copy.exportedAt))}`,
+        dataTo: lastMonth ? `${lastMonth}-01` : '',
+      });
+      return used;
+    } catch {
+      return 0;
+    } finally {
+      repoSyncing = null;
+    }
+  })();
+  return repoSyncing;
+}
+
 async function refreshMarket(manual) {
-  if (dataMode() === 'backup') {
-    if (manual) A.toast('Public data is set to local backup, so nothing was downloaded');
-    return;
-  }
+  if (await syncRepoData()) redraw();
   const btn = A.$('[data-act=pf-refresh]');
   if (btn) btn.disabled = true;
   try {
@@ -896,7 +922,6 @@ async function refreshMarket(manual) {
 
 function statusLine() {
   const at = A.ls.get('pfQuotedAt', 0);
-  if (dataMode() === 'backup') return `${icon('file')}<span>Using your local backup, not the internet. ${at ? `Prices as of ${A.relDate(at)}.` : 'No prices loaded yet.'}</span>`;
   const quoted = at ? `Prices updated ${A.relDate(at)}, delayed.` : 'Prices not loaded yet.';
   if (job.running) return `${icon('clock')}<span>${quoted} Loading ${job.what}: ${job.done} of ${job.total}. Figures update as they arrive.</span>`;
   if (job.failed) return `${icon('alert')}<span>${quoted} ${A.plural(job.failed, 'holding')} could not load ${job.what}; refresh to retry.</span>`;
@@ -1370,9 +1395,7 @@ function addView() {
 // the same symbol for the same company.
 async function resolveNames(parsed) {
   // Without the exchange lists, the tickers already in local data have to do.
-  const list = dataMode() === 'backup'
-    ? A.S.market.filter(m => m.name && !m.symbol.includes(':')).map(m => ({ symbol: m.symbol, name: m.name, isin: '', close: m.price ?? 0 }))
-    : await listedSecurities();
+  const list = await listedSecurities();
   for (const p of parsed.filter(x => x.named && x.holdings)) {
     p.holdings = p.holdings.map(h => {
       const t = tickerFor(h.symbol, list, h.close);
@@ -1583,7 +1606,7 @@ let membersLoading = false;
 const syncMembers = () => setIndexMembers(A.S.market.find(m => m.symbol === MEMBERS_KEY)?.members);
 async function refreshMembers() {
   const rec = A.S.market.find(m => m.symbol === MEMBERS_KEY);
-  if (membersLoading || dataMode() === 'backup' || Date.now() - (rec?.quotedAt ?? 0) < EVENTS_MAX_AGE) return;
+  if (membersLoading || Date.now() - (rec?.quotedAt ?? 0) < EVENTS_MAX_AGE) return;
   membersLoading = true;
   try {
     const members = await indexMembers();
@@ -3368,7 +3391,7 @@ const annualVol = returns => {
 function volatilityTable(brokers, indian) {
   if (!showMarketHistory()) {
     return `<p class="muted small chart-note">This needs monthly prices for your holdings.</p>
-      ${dataMode() === 'backup' ? '' : `<button class="btn sm" id="r-load-history">${icon('download')}<span>Load monthly prices</span></button>`}`;
+      <button class="btn sm" id="r-load-history">${icon('download')}<span>Load monthly prices</span></button>`;
   }
   const keys = [];
   const now = monthKey(new Date().toISOString());
@@ -3780,8 +3803,7 @@ function reportsView(r) {
 
 const DATA_MODES = {
   internet: ['Internet', 'Prices, dividends, splits and history all download from the public sources.'],
-  backup: ['Local backup', 'Nothing is downloaded. Everything comes from public data files you imported, and stops at their date.'],
-  hybrid: ['Hybrid', 'Recent months and today\'s prices download. Older months come from your backup, so far less is fetched.'],
+  hybrid: ['Hybrid', 'Older months come from the public data copy served with the app, updated weekly. Recent months and today\'s prices download, so far less is fetched.'],
 };
 
 function dataView() {
@@ -3789,6 +3811,7 @@ function dataView() {
   const mode = dataMode();
   const months = key => (key ? monthText(key, { month: 'short', year: 'numeric' }) : '–');
   const empty = !rows.some(x => x.symbols || x.withHistory);
+  const repoAt = A.ls.get('pfRepoDataAt', 0);
   A.view.innerHTML = `${hero('Data sources', DATA_MODES[mode][0], HOME)}
     <div class="scroll"><div class="pay-page pf-page">
       <section class="panel">
@@ -3798,7 +3821,9 @@ function dataView() {
         </div>
         ${mode === 'hybrid' ? `<div class="pf-sort"><label for="pf-recent">Use the internet for the last</label>
           <select class="select" id="pf-recent">${[3, 6, 12, 24].map(n => `<option value="${n}"${n === recentMonths() ? ' selected' : ''}>${n} months</option>`).join('')}</select></div>` : ''}
-        ${mode !== 'internet' && empty ? `<div class="status">${icon('alert')}<span>There's no public data on this device yet. Import a backup below.</span></div>` : ''}
+        ${mode === 'hybrid' ? `<p class="muted small chart-note">${repoAt ? `The app's copy is of ${A.fmt(new Date(repoAt), { dateStyle: 'medium' })}, checked ${A.relDate(A.ls.get('pfRepoCheckedAt', repoAt))}.` : 'The app\'s copy hasn\'t loaded on this device yet.'}</p>
+          <div class="btn-row"><button class="btn sm" data-act="pf-repo-sync">${icon('restore')}<span>Check for a newer copy</span></button></div>` : ''}
+        ${empty ? `<div class="status">${icon('alert')}<span>There's no public data on this device yet. It loads when Portfolio opens.</span></div>` : ''}
       </section>
       <section class="panel">
         <h2>Public data on this device</h2>
@@ -3808,17 +3833,8 @@ function dataView() {
         </table></div>
       </section>
       <section class="panel">
-        <h2>Back up and restore</h2>
-        <p class="muted small chart-note">One folder a market and one file a month, in a new dated folder each time. Files hold public prices and tickers only, with no quantities or amounts, though the tickers do show what you've held.${A.ls.get('pfPublicBackupAt', 0) ? ` Last backed up ${A.relDate(A.ls.get('pfPublicBackupAt', 0))}.` : ''}</p>
-        <div class="btn-row">
-          <button class="btn sm primary" data-act="pf-public-backup">${icon('download')}<span>Back up public data</span></button>
-          <label class="btn sm">${icon('upload')}<span>Import a folder</span><input id="pf-public-folder" type="file" webkitdirectory hidden></label>
-          <label class="btn sm">${icon('upload')}<span>Import files or zip</span><input id="pf-public-files" type="file" multiple accept=".json,.zip,application/json,application/zip" hidden></label>
-        </div>
-      </section>
-      <section class="panel">
-        <h2>Backup files and their sources</h2>
-        <p class="muted small chart-note">Each file also names its sources inside it, and manifest.json lists them all.</p>
+        <h2>The app's copy: files and their sources</h2>
+        <p class="muted small chart-note">A scheduled job refreshes the copy every week, in the app's own repository under <code>data/public</code>. Each file also names its sources inside it, and manifest.json lists them all. Files hold public prices, events and fundamentals by ticker only, with no quantities, amounts or account details; a check refuses any other field before they are saved.</p>
         <div class="holdings-wrap"><table class="holdings lots pf-disclosure">
           <thead><tr><th>File</th><th>Holds</th><th>Source</th></tr></thead>
           <tbody>${BACKUP_FILES.map(f => f.parts.map(([what, id], i) => {
@@ -3828,73 +3844,26 @@ function dataView() {
         </table></div>
       </section>
       <section class="panel">
-        <h2>What a backup contains</h2>
-        <p class="muted small chart-note">Latest only means one snapshot, in the file for the month it was fetched, so past values aren't kept. In Local backup mode these figures stay as they stood on the backup date.</p>
+        <h2>What the copy contains</h2>
+        <p class="muted small chart-note">Latest only means one snapshot, in the file for the month it was fetched, so past values aren't kept.</p>
         <div class="holdings-wrap"><table class="holdings lots pf-disclosure">
           <thead><tr><th>Data</th><th>Kept</th><th>Field in the file</th></tr></thead>
           <tbody>${BACKUP_CONTENTS.map(([what, kept, field]) => `<tr><td>${A.esc(what)}</td><td>${A.esc(kept)}</td><td><code>${A.esc(field)}</code></td></tr>`).join('')}</tbody>
         </table></div>
       </section>
       <section class="panel">
-        <h2>Not in a backup</h2>
+        <h2>Not in the copy</h2>
         <ul class="pf-notes">${BACKUP_LEAVES_OUT.map(t => `<li>${A.esc(t)}</li>`).join('')}</ul>
         <p class="muted small chart-note">${A.esc(BACKUP_NEEDS_NOTHING)}</p>
       </section>
     </div></div>`;
   A.view.querySelectorAll('[name=pf-mode]').forEach(b => b.addEventListener('change', () => {
     A.ls.set('pfDataSource', b.value);
-    setOffline(b.value === 'backup');
     dataView();
     A.refresh();
-    if (b.value !== 'backup') refreshMarket();
+    refreshMarket();
   }));
   A.$('#pf-recent')?.addEventListener('change', e => A.ls.set('pfDataRecent', Number(e.target.value)));
-  for (const id of ['#pf-public-folder', '#pf-public-files']) {
-    A.$(id).addEventListener('change', e => {
-      const files = [...e.target.files];
-      e.target.value = '';
-      if (files.length) importPublic(files);
-    });
-  }
-}
-
-// A new dated folder each time, so no backup replaces an earlier one.
-async function freshFolder(root, base) {
-  for (let v = 1; ; v++) {
-    const name = v === 1 ? base : `${base}-v${v}`;
-    const taken = await root.getDirectoryHandle(name).then(() => true, () => false);
-    if (!taken) return root.getDirectoryHandle(name, { create: true });
-  }
-}
-
-async function backupPublic() {
-  const stamp = new Date().toISOString();
-  const files = publicFiles(A.S.market, A.S.priceMonths, stamp);
-  const base = `superapp-public-data-${stamp.slice(0, 10)}`;
-  const saved = text => {
-    A.ls.set('pfPublicBackupAt', Date.now());
-    A.toast(text);
-    if (A.S.route?.page === 'data') dataView();
-  };
-  if (!window.showDirectoryPicker) {
-    A.downloadFile(new File([zipFiles(files, base)], `${base}.zip`, { type: 'application/zip' }));
-    return saved(`Saved ${A.plural(files.length - 1, 'month file')} as a zip`);
-  }
-  let root;
-  try {
-    root = await window.showDirectoryPicker({ mode: 'readwrite' });
-  } catch {
-    return;
-  }
-  const folder = await freshFolder(root, base);
-  for (const { path, text } of files) {
-    const parts = path.split('/');
-    const dir = parts.length > 1 ? await folder.getDirectoryHandle(parts[0], { create: true }) : folder;
-    const writer = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
-    await writer.write(text);
-    await writer.close();
-  }
-  saved(`Saved ${A.plural(files.length - 1, 'month file')} to ${folder.name}`);
 }
 
 /* ---------- data imports timeline ---------- */
@@ -3943,7 +3912,7 @@ function publicFreshness() {
   const fx = market.find(m => m.symbol === FX_KEY);
   const nse = market.find(m => m.symbol === benchmarkKey('nifty50'));
   const sector = market.find(m => m.symbol === SECTOR_PE_KEY);
-  const backupAt = A.ls.get('pfPublicBackupAt', 0);
+  const repoAt = A.ls.get('pfRepoDataAt', 0);
   return [
     { label: 'Latest prices', at: quotedAt, points: quotedAt ? market.filter(m => (m.quotedAt ?? 0) >= quotedAt - 60000 && !m.symbol.startsWith('IX:')).length : 0, limit: 1, note: 'Stocks, funds and coins' },
     { label: 'Markets strip', at: tickersAt, points: market.filter(m => m.symbol.startsWith('IX:live:')).length, limit: 1, note: 'Loads hourly' },
@@ -3953,7 +3922,7 @@ function publicFreshness() {
     { label: 'Index P/E and P/B', at: nse?.quotedAt ?? 0, points: market.filter(m => /^IX:[a-z0-9]+$/.test(m.symbol) && m.f?.pe != null).length, limit: 7, note: nse?.f?.asOf ? `NSE file of ${nse.f.asOf}` : '' },
     { label: 'Index P/E history', at: newest(pe.map(m => m.at ?? 0)), points: pe.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0), limit: 40, note: peLast ? `To ${monthText(peLast, { month: 'short', year: 'numeric' })}` : 'Loads when Metrics opens' },
     { label: 'Sector P/Es', at: sector?.quotedAt ?? 0, points: sector ? Object.keys(sector.f ?? {}).length : 0, limit: 7 },
-    { label: 'Public data backup saved', at: backupAt, points: 0, limit: 30, note: 'Your own copy on this device' },
+    ...(dataMode() === 'hybrid' ? [{ label: 'App\'s public data copy', at: repoAt, points: 0, limit: 14, note: 'Older months, refreshed weekly' }] : []),
   ];
 }
 
@@ -3989,7 +3958,7 @@ function importsView() {
       </section>
       <section class="panel">
         <h2>Public data${info('publicData')}</h2>
-        <p class="muted small chart-note">${dataMode() === 'backup' ? 'Public data is set to local backup, so nothing downloads and these only change when you import a backup.' : 'Prices refresh every 6 hours when Portfolio opens, or with Refresh. Splits, dividends and monthly prices refresh weekly in the background.'}</p>
+        <p class="muted small chart-note">Prices refresh every 6 hours when Portfolio opens, or with Refresh. Splits, dividends and monthly prices refresh weekly in the background${dataMode() === 'hybrid' ? ', for recent months only' : ''}.</p>
         <div class="holdings-wrap"><table class="holdings pf-summary">
           <thead><tr><th>Data</th><th class="num">Updated</th><th class="num">Days old</th><th class="num">Data points</th></tr></thead>
           <tbody>${pub}</tbody>
@@ -4012,41 +3981,6 @@ function importsView() {
       </section>
     </div></div>`;
   A.view.querySelectorAll('[data-cat]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfImportsCategory', b.dataset.cat); importsView(); }));
-}
-
-async function importPublic(files) {
-  try {
-    const texts = [];
-    for (const f of files) {
-      if (f.name.endsWith('.zip')) texts.push(...(await unzipFiles(await f.arrayBuffer())).map(x => x.text));
-      else if (f.name.endsWith('.json')) texts.push(await f.text());
-    }
-    const parsed = texts.flatMap(t => { try { return [JSON.parse(t)]; } catch { return []; } });
-    const { used, market, priceMonths } = applyPublicFiles(parsed, A.S.market, A.S.priceMonths);
-    if (!used) return A.toast('No public data files found there');
-    const clean = market.map(cleanMarket).filter(Boolean);
-    const bySymbol = new Map(clean.map(m => [m.symbol, m]));
-    A.S.market = [...A.S.market.filter(m => !bySymbol.has(m.symbol)), ...clean];
-    const series = new Map(priceMonths.map(m => [m.symbol, m]));
-    A.S.priceMonths = [...A.S.priceMonths.filter(m => !series.has(m.symbol)), ...priceMonths];
-    await db.putMany('market', clean);
-    await db.putMany('priceMonths', priceMonths);
-    const latest = Math.max(0, ...clean.map(m => m.quotedAt ?? 0));
-    if (latest > A.ls.get('pfQuotedAt', 0)) A.ls.set('pfQuotedAt', latest);
-    invalidate();
-    A.refresh();
-    const tickers = new Set([...bySymbol.keys(), ...series.keys()]).size;
-    A.toast(`Imported ${A.plural(used, 'month file')} covering ${A.plural(tickers, 'ticker')}`);
-    const months = priceMonths.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0);
-    const lastMonth = priceMonths.flatMap(m => Object.keys(m.months ?? {})).sort().at(-1);
-    logImport({
-      category: 'public', source: 'Public data backup', what: `${A.plural(used, 'month file')} imported`, points: clean.length + months,
-      detail: `${A.plural(tickers, 'ticker')}: ${A.plural(clean.length, 'latest price')} and ${A.plural(months, 'monthly price')}`,
-      dataTo: latest ? isoDay(latest) : lastMonth ? `${lastMonth}-01` : '',
-    });
-  } catch (e) {
-    A.toast(`Could not import: ${e.message}`);
-  }
 }
 
 /* ---------- one stock ---------- */
@@ -4457,7 +4391,7 @@ export async function portfolioAction(b) {
     case 'pf-yb-clear': case 'pf-yb-auto': case 'pf-yb-apply': case 'pf-yb-undo': case 'pf-yb-undo-all': case 'pf-yb-export': case 'pf-yb-export-one': case 'pf-yb-mode': case 'pf-yb-datetol': case 'pf-yb-ignore': case 'pf-yb-unignore': return bucketsAction(b, A, bucketSources);
     case 'pf-fno-review': return reviewFnoStrategy(id);
     case 'pf-refresh': return refreshMarket(true);
-    case 'pf-public-backup': return backupPublic();
+    case 'pf-repo-sync': return syncRepoData(true).then(n => { A.toast(n ? `Loaded ${A.plural(n, 'month file')} from the app's copy` : 'The app\'s copy is already loaded'); redraw(); if (A.S.route?.page === 'data') dataView(); });
     case 'pf-backup': return saveBackup();
     case 'pf-info': return showSource(id);
     case 'pf-export': return exportPdf(id);
@@ -4553,7 +4487,7 @@ export function portfolioView(r) {
   firstVisit = false;
   const unnamed = accounts().some(a => computed(a).held.some(l => !l.name || (l.group === 'Stocks' && l.marketCap == null)));
   if (unnamed || Date.now() - A.ls.get('pfQuotedAt', 0) > QUOTE_MAX_AGE) refreshMarket();
-  else refreshEvents();
+  else syncRepoData().then(n => { if (n) redraw(); refreshEvents(); });
 }
 
 // Data arrived from a backup, so earlier results no longer hold.

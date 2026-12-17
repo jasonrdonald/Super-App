@@ -89,7 +89,7 @@ export const SOURCES = {
   },
 };
 
-// The public data backup: a folder for each market, one file a month, and what
+// The app's public data copy: a folder for each market, one file a month, and what
 // each file holds with the source it came from. The app's own Data sources page
 // and the files themselves both read this.
 const STOCK_FILE = [
@@ -110,7 +110,7 @@ export const BACKUP_FILES = [
 
 export const backupSources = id => Object.fromEntries(BACKUP_FILES.find(f => f.id === id).parts.map(([what, source]) => [what, SOURCES[source].name]));
 
-// Everything a backup keeps, how much of it, and the field it sits under in a month file.
+// Everything the copy keeps, how much of it, and the field it sits under in a month file.
 export const BACKUP_CONTENTS = [
   ['Monthly open and close, including benchmark indices', 'Full history', 'prices'],
   ['Dividends', 'Full history, by month paid', 'dividends'],
@@ -131,8 +131,8 @@ export const BACKUP_CONTENTS = [
 ];
 
 export const BACKUP_LEAVES_OUT = [
-  'Exchange ticker lists and the mutual fund scheme list, so a new broker file in Local backup mode only matches tickers already on this device.',
-  'Anything you\'ve never held, as only your own tickers are downloaded.',
+  'Exchange ticker lists and the mutual fund scheme list, which download when a broker file needs them.',
+  'Tickers not already in the copy. They download in full from the public sources, and join the copy when added to the weekly job.',
   'Daily prices, and past values of anything marked Latest only.',
   'Tickers the sources have no monthly prices for. Past market value estimates those between cost and today\'s price.',
 ];
@@ -166,7 +166,7 @@ export const DATA_POINTS = [
   { id: 'bankInterest', label: 'Bank balances, interest income and rate', sources: ['bankStatement', 'app'], how: 'The balance is each account\'s closing balance on its latest statement, and counts in Net worth as cash. Interest credits are the bank\'s own lines, such as Interest paid till or Interest credit, leaving out dividends and other credits. Each credit covers the days since the one before it, or the month or quarter before the first. The rate earned is the credit over the average end-of-day balance of those days, made yearly, so where a bank pays more above a balance step it\'s the blend. Savings interest is taxable as income from other sources; this is not a tax computation.' },
   { id: 'loans', label: 'Loan EMIs, principal and interest', sources: ['loanSchedule'], how: 'Every EMI dated on or before today is taken as paid, as the schedule lays it out, so prepayments, missed EMIs or rate changes after it was printed show only once you load a newer schedule. Principal and interest paid add up those EMIs, plus any pre-EMI interest. Still owed is the schedule\'s balance after the last EMI paid.' },
   { id: 'nps', label: 'NPS value, contributions and return', sources: ['npsStatement'], how: 'The value, total contributions, gain and XIRR are NPS\'s own figures from the latest statement. Holdings are units times the NAV it prints. Each statement\'s units are checked to run from its opening balance to its closing one, scheme by scheme. Charges add up the billing deductions in the statements you loaded.' },
-  { id: 'publicData', label: 'Public data source', sources: ['tradingview', 'yahoo', 'mfapi', 'coingecko'], how: 'Set on the Data sources page. Internet downloads everything. Local backup downloads nothing and uses imported files, so figures stop at the backup\'s date. Hybrid downloads recent months and today\'s prices, and keeps older months from the backup. If a split happens later, older backup months are rescaled to match.' },
+  { id: 'publicData', label: 'Public data source', sources: ['tradingview', 'yahoo', 'mfapi', 'coingecko'], how: 'Set on the Data sources page. Hybrid, the default, takes older months from the public data copy served with the app, which a scheduled job refreshes weekly, and downloads recent months and today\'s prices. Internet downloads everything. If a split happens later, older months from the copy are rescaled to match.' },
   { id: 'timeline', label: 'Timeline report', sources: ['broker', 'app', 'yahoo', 'mfapi'], how: 'Invested is the cost of what you held at each date, from your trades, with USD at today\'s rate. Net added is what you added in a year less what sales brought in. Leave out short-term trades drops shares bought and sold within 12 months, or 24 for US shares, intraday included, from added, sold and invested, while their gain stays in realized gain. Past market value appears only when switched on, and is an estimate: shares held at each month\'s end times that month\'s close, from Yahoo for stocks, ETFs and crypto, and MFapi.in for funds. A held item with no price for a month is taken as moving steadily from its cost to today\'s price, and a sold one counts at cost. Those monthly prices stay on this device, go in the public data backup rather than broker backups, and refresh weekly. Highlights are picked from your trades, dividends, transfers and corporate actions, and start from your earliest loaded file.' },
   { id: 'fees', label: 'Fees and charges', sources: ['broker'], how: 'Taken from broker files that show them. Aionion Capital charges are net value less trade value. Coins deducted are valued at their FIFO cost. Network fees are entered on each transfer.' },
   { id: 'earn', label: 'Crypto Earn contracts and rewards', sources: ['broker', 'coingecko'], how: 'Contracts and rates from your Zebpay files. Coins locked in Earn still count as holdings. Earnings in rupees are valued at today\'s price, not the price when credited.' },

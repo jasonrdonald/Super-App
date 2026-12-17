@@ -4,10 +4,21 @@
 
 const timed = (ms = 20000) => AbortSignal.timeout(ms);
 
-// Local backup mode stops every call here, so nothing can reach the internet.
-let offline = false;
-export const setOffline = on => { offline = on; };
-const web = (...args) => (offline ? Promise.reject(new Error('Public data is set to local backup')) : fetch(...args));
+// The weekly public data job runs this file outside a browser, where no source
+// blocks the call, so it asks them directly instead of through a relay.
+const SERVER = typeof document === 'undefined';
+const web = (...args) => fetch(...args);
+
+// The benchmark indices the app compares against: label and Yahoo ticker.
+export const BENCHMARKS = {
+  nifty50: ['Nifty 50', '^NSEI'],
+  next50: ['Nifty Next 50', '^NSMIDCP'],
+  mid150: ['Nifty Midcap 150', 'NIFTYMIDCAP150.NS'],
+  nasdaq100: ['Nasdaq 100', '^NDX'],
+  sp500: ['S&P 500', '^GSPC'],
+  small250: ['Nifty Smallcap 250', 'NIFTYSMLCAP250.NS'],
+  nifty500: ['Nifty 500', '^CRSLDX'],
+};
 
 /* ---------- change over a period ---------- */
 
@@ -272,7 +283,15 @@ export async function firstPrice(symbol, kind) {
 
 export const EVENT_GAP_MS = 3300;
 
+const direct = async url => {
+  const res = await web(url, { headers: { 'User-Agent': 'Mozilla/5.0', Accept: '*/*' }, signal: timed() });
+  if (res.status === 404) return 'Not Found';
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+};
+
 const relays = [
+  ...(SERVER ? [direct] : []),
   async url => {
     const res = await web(`https://r.jina.ai/${url}`, { signal: timed() });
     if (res.status === 429) throw new Error('busy');
