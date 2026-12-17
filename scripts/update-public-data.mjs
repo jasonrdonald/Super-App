@@ -33,10 +33,15 @@ const shift = (key, n) => {
   return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`;
 };
 
-function readFiles() {
-  if (!fs.existsSync(DIR)) return [];
+// Paths under the copy's folder, with forward slashes.
+function listFiles(dir) {
+  if (!fs.existsSync(dir)) return [];
   const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
-  return walk(DIR).filter(f => f.endsWith('.json')).map(f => ({ path: path.relative(DIR, f).split(path.sep).join('/'), text: fs.readFileSync(f, 'utf8') }));
+  return walk(dir).map(f => path.relative(dir, f).split(path.sep).join('/'));
+}
+
+function readFiles() {
+  return listFiles(DIR).filter(p => p.endsWith('.json')).map(p => ({ path: p, text: fs.readFileSync(path.join(DIR, ...p.split('/')), 'utf8') }));
 }
 
 // How a series is fetched, from its key, or null for ones this job leaves alone:
@@ -122,13 +127,27 @@ async function main() {
   const problems = checkPublicFiles(files);
   if (problems.length) throw new Error(`Privacy check failed:\n${problems.slice(0, 20).join('\n')}`);
 
-  fs.rmSync(DIR, { recursive: true, force: true });
+  // Leave a file alone when only its export time would change, so the weekly commit shows real
+  // changes. The manifest takes the new time only when some file changed.
+  const withoutTime = text => { const { exportedAt, ...rest } = JSON.parse(text); return JSON.stringify(rest); };
+  const oldText = p => { try { return fs.readFileSync(path.join(DIR, ...p.split('/')), 'utf8').trimEnd(); } catch { return null; } };
+  const same = (p, text) => { const old = oldText(p); return old != null && withoutTime(old) === withoutTime(text); };
+  const isManifest = p => p === 'manifest.json';
+  const changed = files.filter(({ path: p, text }) => !isManifest(p) && !same(p, text));
+  const keep = new Set(files.map(f => f.path));
+  const stale = listFiles(DIR).filter(p => !keep.has(p));
+  for (const p of stale) fs.rmSync(path.join(DIR, ...p.split('/')));
+  if (!changed.length && !stale.length && files.filter(f => isManifest(f.path)).every(f => same(f.path, f.text))) {
+    console.log('Nothing changed, so data/public was left as it was.');
+    return;
+  }
   for (const { path: p, text } of files) {
+    if (!isManifest(p) && !changed.some(c => c.path === p)) continue;
     const out = path.join(DIR, ...p.split('/'));
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, `${text}\n`);
   }
-  console.log(`Wrote ${files.length} files to data/public.`);
+  console.log(`Wrote ${changed.length} changed files of ${files.length - 1}, removed ${stale.length}, in data/public.`);
 }
 
 main().catch(e => {

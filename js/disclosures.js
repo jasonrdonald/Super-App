@@ -13,7 +13,7 @@ export const SOURCES = {
     note: 'Where trailing figures are missing, the last full-year figure is used.',
   },
   yahoo: {
-    name: 'Yahoo Finance, relayed by Jina Reader (AllOrigins as backup)', url: 'https://finance.yahoo.com/', format: 'JSON, inside a text or JSON wrapper from the relay',
+    name: 'Yahoo Finance, relayed by Jina Reader (AllOrigins as backup)', origin: 'Yahoo Finance', url: 'https://finance.yahoo.com/', format: 'JSON, inside a text or JSON wrapper from the relay',
     timing: 'Overnight. Loaded in the background and checked again after 7 days',
     note: 'Yahoo refuses browsers directly, so a relay fetches it. Dividends are in today\'s share units.',
   },
@@ -33,7 +33,7 @@ export const SOURCES = {
     note: 'No free source answers a browser, so new issues are added to the app or entered on Reconcile.',
   },
   nseIndices: {
-    name: 'NSE daily index closing file, relayed by Jina Reader', url: 'https://www.nseindia.com/', format: 'CSV, inside a text wrapper from the relay',
+    name: 'NSE daily index closing file, relayed by Jina Reader', origin: 'NSE daily index closing file', url: 'https://www.nseindia.com/', format: 'CSV, inside a text wrapper from the relay',
     timing: 'Published each trading evening. Checked again after 6 hours',
     note: 'The latest file, plus one month-end file a month back to your first purchase.',
   },
@@ -108,7 +108,9 @@ export const BACKUP_FILES = [
   { id: 'indices', label: 'Benchmark indices', parts: [['Monthly open and close of Nifty 50, Next 50, Midcap 150, Smallcap 250, Nifty 500, Nasdaq 100 and S&P 500', 'yahoo'], ['Latest close, P/E, P/B and dividend yield of Nifty indices', 'nseIndices'], ['Nifty index P/E and P/B at each month-end, under IX:pe', 'nseIndices'], ['Latest level and change of the market strip\'s indices and coins, under IX:live', 'tradingview']] },
 ];
 
-export const backupSources = id => Object.fromEntries(BACKUP_FILES.find(f => f.id === id).parts.map(([what, source]) => [what, SOURCES[source].name]));
+// The copy names where its data comes from, not the relay: the app downloads through one, but
+// the weekly job fetches directly.
+export const backupSources = id => Object.fromEntries(BACKUP_FILES.find(f => f.id === id).parts.map(([what, source]) => [what, SOURCES[source].origin ?? SOURCES[source].name]));
 
 // Everything the copy keeps, how much of it, and the field it sits under in a month file.
 export const BACKUP_CONTENTS = [
