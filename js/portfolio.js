@@ -111,7 +111,7 @@ function applyAction(state, a, fractional) {
     // Coins from a linked transfer keep the date and cost they were bought at.
     p.lots.push(...a.lots.map(l => ({ ...l, source: a.source })));
     p.lots.sort((x, y) => x.date.localeCompare(y.date));
-    log(p, { qty: qtyOf(a.lots), source: a.source });
+    log(p, { qty: qtyOf(a.lots), source: a.source, cost: costOf(a.lots), lots: a.lots.map(l => ({ date: l.date, qty: l.qty, price: l.price })) });
     return;
   }
   if (a.type === 'adjust') {
@@ -148,7 +148,7 @@ function applyAction(state, a, fractional) {
     p.lots = [];
     to.lots = [...to.lots, ...moved].sort((x, y) => x.date.localeCompare(y.date));
     log(p, { qty: -held, to: a.to });
-    log(to, { qty: qtyOf(moved), from: a.symbol });
+    log(to, { qty: qtyOf(moved), from: a.symbol, cost: costOf(moved), lots: moved.map(l => ({ date: l.date, qty: l.qty, price: l.price })) });
   } else if (a.type === 'demerger') {
     const to = positionOf(state, a.to);
     const share = `${(a.costShare * 100).toFixed(2)}%`;
@@ -159,7 +159,7 @@ function applyAction(state, a, fractional) {
     });
     to.lots = [...to.lots, ...split].sort((x, y) => x.date.localeCompare(y.date));
     log(p, { qty: 0, to: a.to });
-    log(to, { qty: qtyOf(split), from: a.symbol });
+    log(to, { qty: qtyOf(split), from: a.symbol, cost: costOf(split), lots: split.map(l => ({ date: l.date, qty: l.qty, price: l.price })) });
   }
 }
 

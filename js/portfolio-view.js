@@ -1169,19 +1169,105 @@ const BACKUP_MARK = 'superapp-portfolio';
 const backupButtons = (add = '') => `<div class="btn-row">
     ${add}
     ${add && A.S.brokerAccounts.length ? `<button class="btn sm" data-act="pf-refresh">${icon('restore')}<span>Refresh all</span></button>` : ''}
-    ${A.S.brokerAccounts.length ? `<button class="btn sm" data-act="pf-backup">${icon('download')}<span>Back up all brokers</span></button>` : ''}
+    ${A.S.brokerAccounts.length ? `<button class="btn sm" data-act="pf-backup">${icon('download')}<span>Back up all brokers</span></button><button class="btn sm" data-act="pf-backup-full" title="Adds computed splits, bonuses, dividends and holding figures, for reports. Left out on import.">${icon('download')}<span>Full backup for reports</span></button>` : ''}
     <label class="btn sm">${icon('upload')}<span>Import brokers</span><input id="pf-restore" type="file" accept=".json,application/json" hidden></label>
   </div>`;
 
 // Splits and dividends travel with the backup, so a restore skips their slow first load.
-export const portfolioBackupText = () => JSON.stringify({
+// A full backup adds `computed`: what the app works out from the trades and public
+// market data, holding by holding, for reports and analysis elsewhere. It is
+// flagged as computed, and an import here leaves it out and works it out again.
+const COMPUTED_ACTIONS = new Set(['split', 'bonus', 'merger', 'rename', 'demerger', 'allot', 'adjust', 'arrive']);
+const round = (v, d = 6) => (Number.isFinite(v) ? Number(v.toFixed(d)) : v ?? null);
+
+function computedSection() {
+  return {
+    isComputed: true,
+    note: 'Computed by SuperApp from your trades and public market data. Left out when this file is imported into SuperApp, which works it out again. The corporate actions are also in portfolioActions, each flagged computed: true. Amounts are in each account\'s currency.',
+    generatedAt: new Date().toISOString(),
+    accounts: A.S.brokerAccounts.map(account => {
+      const c = computed(account);
+      return {
+        computed: true, accountId: account.id, name: account.name, broker: account.broker, kind: account.kind, currency: account.currency ?? CONFIG.currency,
+        summary: Object.fromEntries(['cost', 'value', 'gain', 'gainPct', 'realized', 'dividends', 'xirr'].map(k => [k, round(c.summary[k], 4)])),
+        holdings: c.lines.map(line => {
+          const p = c.positions.get(line.symbol);
+          const events = p?.events ?? [];
+          return {
+            symbol: line.symbol, name: line.name || undefined, group: line.group, held: line.qty > EPS,
+            qty: round(line.qty), avg: round(line.avg, 4), cost: round(line.cost, 2), price: round(line.price, 4), value: round(line.value, 2),
+            gain: round(line.gain, 2), realized: round(line.realized, 2), dividends: round(line.dividends, 2), xirr: round(line.xirr, 4),
+            actions: events.filter(e => COMPUTED_ACTIONS.has(e.kind)).map(e => ({
+              kind: e.kind, date: e.date, ratio: e.ratio || undefined, qty: round(e.qty), price: e.price != null ? round(e.price, 4) : undefined,
+              to: e.to, from: e.from, cost: e.cost != null ? round(e.cost, 2) : undefined, note: e.note || e.source || undefined,
+            })),
+            dividendsPaid: events.filter(e => e.kind === 'dividend').map(e => ({ date: e.date, sharesHeld: round(e.qty), perShare: round(e.price, 6), amount: round(e.amount, 2) })),
+            openLots: (p?.lots ?? []).filter(l => l.qty > EPS).map(l => ({ date: l.date, qty: round(l.qty), price: round(l.price, 4) })),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+// The corporate actions the app applied, as rows of portfolioActions, so another app
+// reading only that list sees them: splits and bonuses, and mergers, renames,
+// demergers and coins moved in from your other wallets, with the cost and dated
+// lots they carried, and IPOs and rights issues worked out from published terms.
+// Each is flagged `computed`, and SuperApp's import skips them; their ids hold a
+// colon, which older versions of the app reject too.
+const CARRIED = new Set(['merger', 'rename', 'demerger', 'arrive']);
+function computedActions() {
+  const out = [];
+  for (const account of A.S.brokerAccounts) {
+    for (const [symbol, p] of computed(account).positions) {
+      // Trades the broker recorded under another ticker, such as a name before a
+      // rename, belong to this holding: one row says so, from the first of them.
+      const aliases = new Map();
+      for (const e of p.events) {
+        if (e.kind !== 'buy' || !e.origin || e.origin === symbol) continue;
+        const x = aliases.get(e.origin) ?? { date: e.date, qty: 0, cost: 0 };
+        x.qty += e.qty; x.cost += e.qty * (e.price ?? 0);
+        aliases.set(e.origin, x);
+      }
+      for (const [from, x] of aliases) {
+        out.push({
+          accountId: account.id, id: `computed:rename:${account.id}:${symbol}:${from}`, type: 'rename', symbol, from, date: x.date, qty: round(x.qty), cost: round(x.cost, 2),
+          direction: 'in', alias: true, computed: true, source: 'SuperApp computed', note: `Trades recorded under ${from} belong to ${symbol}`,
+        });
+      }
+      for (const e of p.events) {
+        const [num, den] = String(e.ratio ?? '').split(':').map(Number);
+        const ratio = num > 0 && den > 0 ? { num, den } : {};
+        const base = { accountId: account.id, date: e.date, computed: true, source: 'SuperApp computed', note: e.note || e.source || '' };
+        if (e.kind === 'split' || e.kind === 'bonus') {
+          out.push({ ...base, id: `computed:${e.kind}:${account.id}:${symbol}:${e.date}`, type: e.kind, symbol, ...ratio, qty: round(e.qty) });
+        } else if (e.kind === 'allot' && e.auto && e.qty > EPS) {
+          // IPOs and rights issues worked out from published terms, which no file records.
+          out.push({ ...base, id: `computed:allot:${account.id}:${symbol}:${e.date}`, type: 'allot', symbol, qty: round(e.qty), price: round(e.price, 4), cost: round(e.qty * e.price, 2), issue: /rights/i.test(e.source ?? '') ? 'rights' : 'ipo', direction: 'in' });
+        } else if (CARRIED.has(e.kind) && (e.from || e.kind === 'arrive') && e.qty > EPS) {
+          // Recorded on the receiving holding: the shares it got and the cost they brought.
+          out.push({
+            ...base, id: `computed:${e.kind}:${account.id}:${symbol}:${e.date}`, type: e.kind === 'arrive' ? 'transfer' : e.kind,
+            symbol, from: e.from, ...ratio, qty: round(e.qty), cost: round(e.cost, 2), price: e.qty > EPS && e.cost != null ? round(e.cost / e.qty, 4) : null,
+            direction: 'in', lots: (e.lots ?? []).map(l => ({ date: l.date, qty: round(l.qty), price: round(l.price, 4) })),
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export const portfolioBackupText = (full = false) => JSON.stringify({
   app: BACKUP_MARK,
   version: 1,
   exportedAt: new Date().toISOString(),
+  ...(full ? { full: true } : {}),
   brokerAccounts: A.S.brokerAccounts,
   trades: A.S.trades,
   brokerHoldings: A.S.brokerHoldings,
-  portfolioActions: A.S.portfolioActions,
+  portfolioActions: full ? [...A.S.portfolioActions, ...computedActions()] : A.S.portfolioActions,
   portfolioNotes: A.S.portfolioNotes,
   earnContracts: A.S.earnContracts,
   transfers: A.S.transfers,
@@ -1190,13 +1276,14 @@ export const portfolioBackupText = () => JSON.stringify({
   fnoStatements: A.S.fnoStatements,
   fnoStrategies: A.S.fnoStrategies,
   market: A.S.market,
+  ...(full ? { computed: computedSection() } : {}),
 }, null, 1);
 
-async function saveBackup() {
+async function saveBackup(full = false) {
   const now = new Date();
   const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const name = `superapp-brokers-backup-${stamp}.json`;
-  const body = portfolioBackupText();
+  const name = `superapp-brokers-${full ? 'full-' : ''}backup-${stamp}.json`;
+  const body = portfolioBackupText(full);
   // Where the browser allows it, you pick the folder; elsewhere it goes to Downloads.
   if (window.showSaveFilePicker) {
     try {
@@ -1242,6 +1329,7 @@ async function restoreBackup(file) {
   const brokers = accountsIn.map(a => a.name).join(', ');
   const v = await formDialog(`Import ${A.plural(accountsIn.length, 'broker')}?`, `
     <p>${A.esc(brokers)}: ${A.plural(tradesIn.length, 'trade')} from “${A.esc(file.name)}”.</p>
+    ${data.computed?.isComputed ? '<p>This is a full backup. Its computed splits, bonuses, dividends and holding figures are left out: the app works them out again from the trades.</p>' : ''}
     ${A.S.brokerAccounts.length ? `<p>Without clearing, these merge into your ${A.plural(A.S.brokerAccounts.length, 'broker')}: newer versions win and nothing is deleted.</p>
     <label class="switch"><input type="checkbox" name="clear"><span>Clear all existing brokers first. Their trades, holdings, overrides and notes are permanently removed from this device.</span></label>` : ''}`, 'Import');
   if (!v) return;
@@ -1262,7 +1350,7 @@ async function restoreBackup(file) {
   const added = await merge('brokerAccounts', accountsIn, 'id', edited);
   const trades = await merge('trades', tradesIn, 'id', edited);
   await merge('brokerHoldings', rows('brokerHoldings', cleanHoldingsFile).filter(h => ids.has(h.id)), 'id', edited);
-  await merge('portfolioActions', rows('portfolioActions', cleanAdjustment).filter(a => ids.has(a.accountId)), 'id', edited);
+  await merge('portfolioActions', rows('portfolioActions', x => (x?.computed ? null : cleanAdjustment(x))).filter(a => ids.has(a.accountId)), 'id', edited);
   await merge('portfolioNotes', rows('portfolioNotes', cleanNote).filter(n => ids.has(n.accountId)), 'id', edited);
   await merge('earnContracts', rows('earnContracts', cleanContract).filter(c => ids.has(c.accountId)), 'id', edited);
   await merge('transfers', rows('transfers', cleanTransfer).filter(x => ids.has(x.fromAccountId)), 'id', edited);
@@ -1308,6 +1396,7 @@ async function homeMenu() {
     { icon: 'download', label: 'Export PDF' },
     { icon: 'download', label: 'Export Excel' },
     { icon: 'download', label: 'Back up all brokers' },
+    { icon: 'download', label: 'Full backup for reports' },
     { icon: 'upload', label: 'Import brokers from a backup' },
     { icon: 'clock', label: 'Data imports' },
     { icon: 'settings', label: 'Data sources' },
@@ -1316,9 +1405,10 @@ async function homeMenu() {
   if (k === 1) return exportPdf();
   if (k === 2) return exportExcel();
   if (k === 3) return saveBackup();
-  if (k === 4) return A.$('#pf-restore')?.click();
-  if (k === 5) return A.go(`${HOME}/imports`);
-  if (k === 6) return A.go(`${HOME}/data`);
+  if (k === 4) return saveBackup(true);
+  if (k === 5) return A.$('#pf-restore')?.click();
+  if (k === 6) return A.go(`${HOME}/imports`);
+  if (k === 7) return A.go(`${HOME}/data`);
   return undefined;
 }
 
@@ -4446,6 +4536,7 @@ export async function portfolioAction(b) {
     case 'pf-refresh': return refreshMarket(true);
     case 'pf-repo-sync': return syncRepoData(true).then(n => { A.toast(n ? `Loaded ${A.plural(n, 'year file')} from the app's copy` : 'The app\'s copy is already loaded'); redraw(); if (A.S.route?.page === 'data') dataView(); });
     case 'pf-backup': return saveBackup();
+    case 'pf-backup-full': return saveBackup(true);
     case 'pf-info': return showSource(id);
     case 'pf-export': return exportPdf(id);
     case 'pf-excel': return exportExcel(id);
