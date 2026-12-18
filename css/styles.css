@@ -554,6 +554,21 @@ th.num .pf-th { justify-content: flex-end; }
 .holdings th[scope="row"], .holdings thead th:first-child { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--border); }
 .holdings thead th:first-child { z-index: 2; }
 .holdings.pf-summary thead th { padding: 8px 10px; }
+/* The summary as cards on a phone, in place of the wide table. */
+.pf-sum-cards { display: none; }
+@media (max-width: 600px) {
+  .pf-sum-table { display: none; }
+  .pf-sum-cards { display: grid; gap: 10px; }
+}
+.pf-sum-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+.pf-sum-card.total { border-color: var(--accent); }
+.pf-sum-head, .pf-sum-value { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.pf-sum-value { margin: 4px 0 10px; }
+.pf-sum-value b { font-size: 1.15rem; }
+.pf-sum-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin: 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.pf-sum-grid dt { font-size: .74rem; color: var(--muted); }
+.pf-sum-grid dd { margin: 2px 0 0; font-size: .88rem; font-weight: 600; }
+.pf-sum-grid dd small { font-weight: 400; }
 
 /* ---------- retirals ---------- */
 
@@ -1276,3 +1291,7 @@ th.num .pf-th { justify-content: flex-end; }
 .yb-mode button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
 
 .fno-rate { width: 72px; }
+
+/* Market and report tabs: the flag sits beside the label. */
+.pf-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.pf-tabs .pf-flag { flex: none; }

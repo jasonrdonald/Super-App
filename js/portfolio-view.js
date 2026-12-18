@@ -400,11 +400,11 @@ function mergeLines(held) {
 
 // Every picked broker's lines in rupees, one row a ticker. Markets stay apart, as
 // a ticker can mean different things in each. No rate leaves USD brokers out.
-function consolidatedLines() {
+function consolidatedLines(list = accounts()) {
   const rate = fxRate();
-  const picked = accounts().filter(a => pickedBrokers.has(a.id));
+  const picked = list.filter(a => pickedBrokers.has(a.id));
   const byTicker = new Map();
-  for (const account of (picked.length ? picked : accounts()).filter(a => !isUsd(a) || rate)) {
+  for (const account of (picked.length ? picked : list).filter(a => !isUsd(a) || rate)) {
     for (const line of computed(account).lines) {
       const key = marketPrefix(account) + line.symbol;
       byTicker.set(key, [...(byTicker.get(key) ?? []), { account, line: isUsd(account) ? rupeeRow(line, rate) : line }]);
@@ -1679,7 +1679,19 @@ function summaryTable(c) {
     <td class="num ${tone(s.xirr)}">${pct(s.xirr)}</td>
     <td class="num">${money(s.dividends)}</td>
     <td class="num ${tone(s.realized)}">${money(s.realized, true)}<small>${pct(s.realizedPct)}</small></td>`;
-  return `<div class="holdings-wrap"><table class="holdings pf-summary">
+  // On a phone each group is a card, as the table's nine columns would scroll sideways.
+  const card = (name, s, list, total = false) => `<div class="pf-sum-card${total ? ' total' : ''}">
+    <div class="pf-sum-head"><b>${A.esc(name)}</b><span class="muted small">${A.plural(list.filter(l => l.qty > EPS).length, 'holding')}${all.value ? ` · ${plainPct(s.value / all.value * 100)}` : ''}</span></div>
+    <div class="pf-sum-value"><b>${money(s.value)}</b><span class="muted small">Invested ${money(s.cost)}</span></div>
+    <dl class="pf-sum-grid">
+      <div><dt>Day gain</dt><dd class="${tone(s.dayGain)}">${money(s.dayGain, true)} <small>${pct(s.dayPct)}</small></dd></div>
+      <div><dt>Total gain</dt><dd class="${tone(s.gain)}">${money(s.gain, true)} <small>${pct(s.gainPct)}</small></dd></div>
+      <div><dt>XIRR</dt><dd class="${tone(s.xirr)}">${pct(s.xirr)}</dd></div>
+      <div><dt>Dividends</dt><dd>${money(s.dividends)}</dd></div>
+      <div><dt>Realized gain</dt><dd class="${tone(s.realized)}">${money(s.realized, true)} <small>${pct(s.realizedPct)}</small></dd></div>
+    </dl></div>`;
+  const cards = `<div class="pf-sum-cards">${bucketsOf(rows).map(([g, list]) => card(g, summarizeAll(list), list)).join('')}${card('Total', all, rows, true)}</div>`;
+  return `${cards}<div class="holdings-wrap pf-sum-table"><table class="holdings pf-summary">
     <thead><tr><th>${A.esc(GROUPINGS[groupKey()].label)}</th>${['Holdings', 'Invested', 'Market value', 'Share', 'Day gain', 'Total gain', 'XIRR', 'Dividends', 'Realized gain'].map(h => `<th class="num">${h}</th>`).join('')}</tr></thead>
     <tbody>${bucketsOf(rows).map(([g, list]) => `<tr><th scope="row">${A.esc(g)}</th>${line(summarizeAll(list), list)}</tr>`).join('')}</tbody>
     <tfoot><tr><th scope="row">Total</th>${line(all, rows)}</tr></tfoot>
@@ -1777,8 +1789,8 @@ function groupRow(summary) {
 }
 
 // The holdings page shared by each broker and the consolidated view, where account is null.
-function holdingsBody(account, c, { filter = '', notes = '', tools = '', summary = false }) {
-  groupsOff = account?.kind === 'crypto';
+function holdingsBody(account, c, { filter = '', notes = '', tools = '', summary = false, crypto = false }) {
+  groupsOff = crypto || account?.kind === 'crypto';
   const tabs = Object.entries(ASSETS).filter(([, a]) => c.lines.some(l => a.groups.includes(l.group)));
   if (!tabs.some(([k]) => k === V.asset)) V.asset = 'all';
   if (!columns().some(col => col.key === V.sort)) V.sort = 'value';
@@ -1891,9 +1903,22 @@ function brokerFilter(list) {
       </div>`;
 }
 
+// The Consolidated page shows one market at a time, each with its own brokers,
+// summary and holdings, or all of them together.
+const CONSOLIDATED_TABS = [...MARKET_GROUPS, { id: 'all', label: 'All markets' }];
+function consolidatedMarket() {
+  const have = new Set(accounts().map(a => accountMarkets(a)[0]));
+  const tabs = CONSOLIDATED_TABS.filter(t => t.id === 'all' || have.has(t.id));
+  const id = A.ls.get('pfConsolidatedMarket', tabs[0]?.id ?? 'all');
+  return { tabs, id: tabs.some(t => t.id === id) ? id : tabs[0]?.id ?? 'all' };
+}
+
 function consolidatedView() {
-  const list = accounts();
-  const c = { lines: consolidatedLines() };
+  const market = consolidatedMarket();
+  const list = accounts().filter(a => market.id === 'all' || accountMarkets(a)[0] === market.id);
+  for (const id of [...pickedBrokers]) if (!list.some(a => a.id === id)) pickedBrokers.delete(id);
+  const marketTabs = market.tabs.length > 2 ? `<div class="seg pf-assets pf-tabs" role="tablist" aria-label="Market">${market.tabs.map(t => `<button role="tab" data-market="${t.id}" aria-pressed="${t.id === market.id}" aria-selected="${t.id === market.id}">${MARKET_MARK[t.id] ?? ''}<span>${t.label}</span></button>`).join('')}</div>` : '';
+  const c = { lines: consolidatedLines(list) };
   const held = c.lines.filter(l => l.qty > EPS).length;
   const count = new Set(c.lines.flatMap(l => l.holders.map(a => a.id))).size;
   const tools = '';
@@ -1901,10 +1926,11 @@ function consolidatedView() {
   A.view.innerHTML = `
     ${hero('Consolidated portfolio', `${A.plural(held, 'holding')} · ${A.plural(count, 'broker')}`, HOME, `${headButton('pf-refresh', 'restore', 'Refresh prices')}${headButton('pf-excel', 'download', 'Export Excel')}`)}
     <div class="scroll"><div class="pay-page pf-page">
-      ${holdingsBody(null, c, { filter: brokerFilter(list), notes: fxNote(list), tools, summary })}
+      ${holdingsBody(null, c, { filter: marketTabs + brokerFilter(list), notes: fxNote(list), tools, summary, crypto: market.id === 'crypto' })}
     </div></div>`;
   bindHoldings(() => (summary ? summaryTable(c) : holdingsTable(null, c)), consolidatedView);
   A.view.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfConsolidatedView', b.dataset.view); consolidatedView(); }));
+  A.view.querySelectorAll('[data-market]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfConsolidatedMarket', b.dataset.market); pickedBrokers.clear(); consolidatedView(); }));
   A.view.querySelectorAll('[data-broker]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.broker;
     if (id === 'all') pickedBrokers.clear();
@@ -3423,16 +3449,23 @@ function droppedPanel(brokers) {
 
 // Performance by Yahoo bucket: India and US apart, as each has its own indices, and a
 // chart of every bucket's XIRR against its market's main index on the same money.
-function bucketTables(rows, brokers, growthNote) {
+// `only` works out just one market's table, 'in' or 'us'; the other comes back empty.
+function bucketTables(rows, brokers, growthNote, only) {
   const shares = bucketShares();
   const split = splitByBucket(rows, shares);
   const isUs = l => l.type.startsWith('US');
   const india = split.filter(l => !isUs(l)), us = split.filter(isUs);
   const note = shares ? '' : `<div class="banner">${icon('info')}<span>No Yahoo buckets loaded, so everything shows as ${NO_BUCKET}. Load them under Yahoo buckets.</span></div>`;
   return [note,
-    perfTable('India', byBucket(india), INDIA_INDICES, [], perfGrowth(rows.filter(l => !isUs(l)), INDIA_INDICES, brokers), growthNote('Indian holdings')),
-    perfTable('US', byBucket(us), US_INDICES, [], perfGrowth(rows.filter(isUs), US_INDICES, brokers), growthNote('US holdings'))];
+    only === 'us' ? '' : perfTable('India', byBucket(india), INDIA_INDICES, [], perfGrowth(rows.filter(l => !isUs(l)), INDIA_INDICES, brokers), growthNote('Indian holdings')),
+    only === 'in' ? '' : perfTable('US', byBucket(us), US_INDICES, [], perfGrowth(rows.filter(isUs), US_INDICES, brokers), growthNote('US holdings'))];
 }
+
+const PERF_TABS = [
+  { id: 'in', label: 'Indian market', mark: 'in' },
+  { id: 'us', label: 'US market', mark: 'us' },
+  { id: 'top', label: 'Top & worst performers' },
+];
 
 function performanceReport() {
   const skip = skipResets();
@@ -3453,16 +3486,36 @@ function performanceReport() {
   const indian = rows.filter(l => l.type === 'Indian stocks');
   const american = rows.filter(l => l.type.startsWith('US') && (key === 'type' || shareLike(l)));
   const growthNote = name => `${name}: each index starts from your value on the period's first month, then takes the same money in and out as you did. The dashed Net invested line is the money you put in less what you took out, so anything above it is gain. It differs from Invested in the table, which is what today's holdings cost. Prices are monthly, so 1M runs from the last month-end.${showMarketHistory() ? '' : ' Turn on Past market value in the Timeline report to plot your value month by month.'}`;
-  const india = perfGrowth(indian, INDIA_INDICES, brokers);
-  const us = perfGrowth(american, US_INDICES, brokers);
-  const tables = key === 'bucket' ? bucketTables(rows, brokers, growthNote)
-    : key === 'type'
-    ? [perfTable('India', byType('Indian stocks', 'Debt', 'Mutual funds'), INDIA_INDICES, ['Debt'], india, growthNote('Indian stocks')), perfTable('US', byType('US stocks', 'US MF'), US_INDICES, [], us, growthNote('US stocks and funds'))]
-    : [perfTable('Indian stocks', bands(indian), INDIA_INDICES, [], india, growthNote('Indian stocks')), perfTable('US stocks', bands(american), US_INDICES, [], us, growthNote('US stocks and ETFs'))];
-  const s = summarizeAll(rows);
-  return `${filters}
+  // One tab at a time, so only its charts are worked out and drawn.
+  const isUs = l => l.type.startsWith('US');
+  const tabs = PERF_TABS.filter(t => t.id === 'top' || rows.some(l => (t.id === 'us') === isUs(l)));
+  const tab = tabs.find(t => t.id === A.ls.get('pfPerfTab', 'in'))?.id ?? tabs[0].id;
+  const tabBar = `<div class="seg pf-assets pf-tabs" role="tablist" aria-label="Performance">${tabs.map(t => `<button role="tab" data-perf-tab="${t.id}" aria-pressed="${t.id === tab}" aria-selected="${t.id === tab}">${MARKET_MARK[t.mark] ?? ''}<span>${t.label}</span></button>`).join('')}</div>`;
+  if (tab === 'top') {
+    return `${filters}${tabBar}
+    <div class="status" id="pf-status">${statusLine()}</div>
+    ${performersPanel(rows) || `<div class="empty">${icon('chart')}<p>No stocks to rank for this selection.</p></div>`}`;
+  }
+  const inTab = rows.filter(l => (tab === 'us') === isUs(l));
+  let tables;
+  if (key === 'bucket') {
+    const [note, india, us] = bucketTables(rows, brokers, growthNote, tab);
+    tables = [note, tab === 'us' ? us : india];
+  } else if (tab === 'in') {
+    const growth = perfGrowth(indian, INDIA_INDICES, brokers);
+    tables = [key === 'type'
+      ? perfTable('India', byType('Indian stocks', 'Debt', 'Mutual funds'), INDIA_INDICES, ['Debt'], growth, growthNote('Indian stocks'))
+      : perfTable('Indian stocks', bands(indian), INDIA_INDICES, [], growth, growthNote('Indian stocks'))];
+  } else {
+    const growth = perfGrowth(american, US_INDICES, brokers);
+    tables = [key === 'type'
+      ? perfTable('US', byType('US stocks', 'US MF'), US_INDICES, [], growth, growthNote('US stocks and funds'))
+      : perfTable('US stocks', bands(american), US_INDICES, [], growth, growthNote('US stocks and ETFs'))];
+  }
+  const s = summarizeAll(inTab);
+  return `${filters}${tabBar}
     <div class="stats">
-      ${stat(`Value covered${info('performance')}`, money(s.value), 'Commodities and crypto left out')}
+      ${stat(`Value covered${info('performance')}`, money(s.value), tab === 'us' ? 'US stocks and funds, in rupees' : 'Commodities and crypto left out')}
       ${stat('Invested', money(s.cost), s.unpriced ? `${s.unpriced} unpriced left out` : '')}
       ${stat(`Unrealized gain${info('gain')}`, money(s.gain, true), pct(s.gainPct), tone(s.gain))}
       ${stat('Realized gain', money(s.realized, true), s.realizedPct == null ? 'On shares sold' : `${pct(s.realizedPct)} on shares sold`, tone(s.realized))}
@@ -3471,7 +3524,6 @@ function performanceReport() {
     </div>
     <div class="status" id="pf-status">${statusLine()}</div>
     ${tables.join('')}
-    ${performersPanel(rows)}
     <p class="muted small chart-note">Each index column shows the annual return if the same money had gone in and out of that index on the same dates. Indices leave out dividends, and US indices are in dollars, so they leave out rupee moves.</p>`;
 }
 
@@ -3927,6 +3979,7 @@ function reportsView(r) {
   A.$('#r-year')?.addEventListener('change', e => { R.year = e.target.value; reportsView(r); });
   A.$('#r-detail')?.addEventListener('change', e => { A.ls.set('pfReportDetail', e.target.checked); reportsView(r); });
   A.$('#r-perf')?.addEventListener('change', e => { A.ls.set('pfPerfGroup', e.target.value); reportsView(r); });
+  A.view.querySelectorAll('[data-perf-tab]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfPerfTab', b.dataset.perfTab); reportsView(r); }));
   A.$('#r-payers')?.addEventListener('change', e => { A.ls.set('pfPayersOnly', e.target.checked); reportsView(r); });
   A.$('#r-skip-resets')?.addEventListener('change', e => { A.ls.set('pfPerfSkipResets', e.target.checked); reportsView(r); });
   A.$('#r-fno-view')?.addEventListener('change', e => { A.ls.set('pfFnoView', e.target.value); reportsView(r); });
