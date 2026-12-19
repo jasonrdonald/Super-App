@@ -8,7 +8,7 @@ import * as db from './db.js';
 import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
 import { logImport } from './import-log.js';
-import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows, rowBrokers, bucketByBroker, MODES, modeOf, LEFT_OUT, lotDates, creditTotals } from './yahoo.js';
+import { parseYahooFile, reconcileBuckets, bucketHoldings, proposeFixes, applyFix, undoFix, toYahooCsv, effectiveRows, rowBrokers, bucketByBroker, MODES, modeOf, LEFT_OUT, lotDates, creditTotals, recordCheck } from './yahoo.js';
 import { zipFiles } from './public-data.js';
 
 const HOME = '#/s/portfolio/buckets';
@@ -43,6 +43,9 @@ export function bucketsView(r, kit) {
   const toInr = (v, cur) => (v == null ? null : cur === 'USD' ? (usd ? v * usd : null) : v);
   const bucketPath = b => `${HOME}/${encodeURIComponent(b.id)}`;
   const tab = r.tab ?? '';
+  // A ticker's record-by-record check, from a bucket or, with no bucket, the reconciliation.
+  const recordPath = (b, rec) => `${HOME}/~t/${encodeURIComponent(b?.id ?? '~')}/${encodeURIComponent(rec.key)}`;
+  const symLink = (b, rec, text) => (rec ? `<a class="yb-sym yb-sym-link" href="${recordPath(b, rec)}" title="Check its records against your brokers">${A.esc(text)}</a>` : `<span class="yb-sym">${A.esc(text)}</span>`);
 
   const loadButtons = `<label class="btn sm primary">${icon('upload')}<span>Load folder</span><input id="yb-folder" type="file" webkitdirectory multiple hidden></label>
     <label class="btn sm">${icon('file')}<span>Load CSVs</span><input id="yb-files" type="file" multiple accept=".csv,text/csv" hidden></label>`;
@@ -53,6 +56,28 @@ export function bucketsView(r, kit) {
   const MODE_ICON = { full: 'check', total: 'sigma', skip: 'eyeOff' };
   const modeIcon = m => `<span class="yb-mode-icon" title="${A.esc(MODES[m])}" aria-label="${A.esc(MODES[m])}" role="img">${icon(MODE_ICON[m])}</span>`;
   const modeBadge = b => (modeOf(b) === 'full' ? '' : ` ${modeIcon(modeOf(b))}`);
+  // A bucket's age: the years of its first and last buy or sale. Corporate actions
+  // (splits, bonuses, mergers and demergers, and renames fixed here), whether a row added in
+  // Yahoo or a fix applied here, aren't trades, so they don't count; nor do rows at
+  // no price, other than rewards.
+  const isTrade = r => (r.side === 'buy' || r.side === 'sell') && /^\d{4}-/.test(r.date ?? '')
+    && !/^(split|rename|relist):/.test(String(r.fix ?? ''))
+    && !/\b(split|bonus|demerg\w*|merger|merged|amalgamat\w*)\b/i.test(`${r.comment ?? ''} ${r.note ?? ''}`)
+    && (r.price > 0 || /reward|airdrop|stak|cashback|referr|interest/i.test(`${r.comment ?? ''} ${r.note ?? ''}`));
+  const spanOf = b => {
+    const dates = effectiveRows(b).filter(isTrade).map(r => r.date).sort();
+    if (!dates.length) return null;
+    const from = Number(dates[0].slice(0, 4)), to = Number(dates.at(-1).slice(0, 4));
+    return { from, to, last: dates.at(-1), active: to >= new Date().getFullYear() };
+  };
+  const spanText = b => { const x = spanOf(b); return x ? `${x.from === x.to ? x.from : `${x.from}–${x.to}`}, ${x.active ? 'active' : 'older'}` : ''; };
+  const ageBadge = b => {
+    const x = spanOf(b);
+    if (!x) return '';
+    const years = x.from === x.to ? String(x.from) : `${x.from}–${x.to}`;
+    const tip = x.active ? `Active: trades this year, the last on ${x.last}` : `Older bucket: no trades this year, the last on ${x.last}`;
+    return ` <span class="yb-age${x.active ? ' yb-active' : ' yb-old'}" title="${A.esc(tip)}" aria-label="${A.esc(`${years}. ${tip}`)}" role="img">${x.active ? '<span class="yb-live"></span>' : icon('archive')}<span>${years}</span></span>`;
+  };
   const foot = cells => `<tfoot><tr><th scope="row">Total</th>${cells.map(c => (c == null ? '<td></td>' : c.startsWith('<td') ? c : `<td class="num">${c}</td>`)).join('')}</tr></tfoot>`;
   const badge = rec => { const [l, c] = STATUS[rec?.status] ?? ['–', 'muted']; return `<span class="yb-badge yb-${c}" title="${A.esc(describe(rec))}">${l}</span>`; };
   const ratioText = a => `shares ×${Number(a.ratio.toFixed(4))}`;
@@ -187,6 +212,78 @@ export function bucketsView(r, kit) {
     return { cur, count: open.length, cost: sum('cost'), shown: sum('shown'), value: sum('value'), gain: priced.length ? sum('value') - cost : null, gainPct: cost > 0 ? (sum('value') - cost) / cost * 100 : null };
   };
 
+  /* ---------- one ticker, record by record ---------- */
+  // ~t/<bucket id or ~>/<ticker key>: the bucket it was opened from, for the way back
+  // and to mark that bucket's rows; the check covers every bucket holding the ticker.
+  if (tab.startsWith('~t/')) {
+    const rest = tab.slice(3), cut = rest.lastIndexOf('/');
+    const from = buckets.find(b => b.id === rest.slice(0, cut)) ?? null;
+    const rec = recon.find(x => x.key === rest.slice(cut + 1));
+    const up = from ? bucketPath(from) : `${HOME}/~recon`;
+    if (!rec) {
+      A.view.innerHTML = `${kit.hero('Ticker not found', 'It may have left your buckets', up)}<div class="scroll"><div class="empty">${icon('info')}<p>This ticker isn't in your buckets or at your brokers any more.</p></div></div>`;
+      return bind();
+    }
+    const chk = recordCheck(rec);
+    const cur = curOf(rec);
+    const SIDE = { buy: 'Buy', sell: 'Sale' };
+    const list = xs => [...new Set(xs.filter(Boolean))].join(', ');
+    const mine = y => !!from && y.items.some(x => x.bucket === from.id);
+    const yTip = y => list(y.items.map(x => x.comment));
+    const howOf = b => list(b.items.map(x => x.how)).replace(/\btransfer\b/, 'broker transfer').replace(/\bout\b/, 'moved out');
+    const fills = n => (n > 1 ? ` <span class="muted small">· ${n} rows</span>` : '');
+    const hl = on => (on ? ' yb-hl' : '');
+    const yCells = (y, h = {}) => `<td class="${hl(h.date)}">${day(y.date)}</td>
+      <td title="${A.esc(yTip(y))}">${A.esc(list(y.items.map(x => x.bucketName)))}${mine(y) ? ' <span class="yb-badge yb-muted">This bucket</span>' : ''}${fills(y.items.length)}</td>
+      <td class="num${hl(h.qty)}">${qty(y.qty, rec)}</td><td class="num">${price(y.price, cur)}</td>`;
+    const bCells = (b, h = {}) => `<td class="${hl(h.date)}">${day(b.date)}</td>
+      <td>${A.esc(list(b.items.map(x => x.broker)))}${howOf(b) ? ` <span class="muted small">· ${A.esc(howOf(b))}</span>` : ''}${fills(b.items.length)}</td>
+      <td class="num${hl(h.qty)}">${qty(b.qty, rec)}</td><td class="num">${howOf(b) ? '<span class="muted">–</span>' : price(b.price, cur)}</td>`;
+    const empty = '<td></td><td></td><td></td><td></td>';
+    const head = (extra = '') => `<thead><tr><th rowspan="2">Side</th><th colspan="4" class="yb-grp">In the buckets</th><th colspan="4" class="yb-grp">At the brokers</th>${extra ? `<th rowspan="2" class="num">${extra}</th>` : ''}</tr>
+      <tr>${['Date', 'Bucket', 'Qty', 'Price'].map((h, i) => `<th${i > 1 ? ' class="num"' : ''}>${h}</th>`).join('')}${['Date', 'Broker', 'Qty', 'Price'].map((h, i) => `<th${i > 1 ? ' class="num"' : ''}>${h}</th>`).join('')}</tr></thead>`;
+    const table = (rows, extra, body, note) => `${note ? `<p class="muted small chart-note">${note}</p>` : ''}${rows.length
+      ? `<div class="holdings-wrap"><table class="holdings lots yb-records">${head(extra)}<tbody>${rows.map(body).join('')}</tbody></table></div>`
+      : `<p class="muted yb-none">${icon('check')} None.</p>`}`;
+    const rowClass = x => (x.y && mine(x.y) ? ' class="yb-here"' : '');
+    const sections = [
+      { id: 'qty', label: 'Quantity mismatch', rows: chk.qty, html: () => table(chk.qty, 'Difference', x => `<tr${rowClass(x)}><th scope="row">${SIDE[x.side]}</th>${yCells(x.y, { qty: true, date: x.days > 0 })}${bCells(x.b, { qty: true, date: x.days > 0 })}<td class="num ${tone(x.diff)}">${x.diff > 0 ? '+' : ''}${qty(x.diff, rec)}</td></tr>`,
+        'On the same day, or within three days, but the quantities differ. The difference is what the brokers have more than the buckets.') },
+      { id: 'dates', label: 'Date mismatch', rows: chk.dates, html: () => table(chk.dates, 'Days apart', x => `<tr${rowClass(x)}><th scope="row">${SIDE[x.side]}</th>${yCells(x.y, { date: true })}${bCells(x.b, { date: true })}<td class="num">${x.days}</td></tr>`,
+        'The same quantity, typed on another day: up to three days usually means a settlement or order date, more means a different date was entered.') },
+      { id: 'combined', label: 'Combined in one row', rows: chk.combined, html: () => table(chk.combined, 'Broker total', x => x.bs.map((b, i) => `<tr${i ? '' : rowClass(x)}>${i ? `<th scope="row"></th>${empty}` : `<th scope="row" rowspan="1">${SIDE[x.side]}</th>${yCells(x.y, { date: true })}`}${bCells(b, { date: b.date !== x.y.date })}<td class="num">${i === x.bs.length - 1 ? `<b>${qty(x.bs.reduce((n, l) => n + l.qty, 0), rec)}</b>` : ''}</td></tr>`).join(''),
+        'One bucket row that adds up several broker trades made on or before its day, such as a month of small buys typed in as one lot. The quantities agree; the dates and prices are the bucket\'s own.') },
+      { id: 'noBroker', label: 'Missing at brokers', rows: chk.noBroker, html: () => table(chk.noBroker, '', x => `<tr${rowClass(x)}><th scope="row">${SIDE[x.side]}</th>${yCells(x.y, { qty: true, date: true })}${empty}</tr>`,
+        'In the buckets, with no trade at your brokers on or near the day. Often a broker whose files aren\'t loaded, or a lot typed twice.') },
+      { id: 'noBucket', label: 'Missing in buckets', rows: chk.noBucket, html: () => table(chk.noBucket, '', x => `<tr><th scope="row">${SIDE[x.side]}${x.round ? ' <span class="yb-badge yb-muted" title="Bought and sold the same quantity within three months, so it never changed what you held">Round trip</span>' : ''}</th>${empty}${bCells(x.b, { qty: !x.round, date: !x.round })}</tr>`,
+        'Trades at your brokers that no bucket has. Round trips, bought and sold within three months, don\'t change what you hold.') },
+      { id: 'matched', label: 'Matching', rows: chk.matched, html: () => table(chk.matched, '', x => `<tr${rowClass(x)}><th scope="row">${SIDE[x.side]}</th>${yCells(x.y)}${bCells(x.b)}</tr>`,
+        'The same day and quantity in the buckets and at the brokers.') },
+    ];
+    const apart = [...chk.apart, ...chk.undated.map(x => ({ row: x.row, why: 'No date' }))];
+    if (apart.length) sections.push({ id: 'apart', label: 'Not checked', rows: apart, html: () => `<p class="muted small chart-note">Bucket rows that aren't trades, so they aren't paired.</p>
+      <div class="holdings-wrap"><table class="holdings lots yb-records"><thead><tr><th>Side</th><th>Date</th><th>Bucket</th><th class="num">Qty</th><th class="num">Price</th><th>Why</th></tr></thead>
+      <tbody>${apart.map(x => `<tr${from && x.row.bucket === from.id ? ' class="yb-here"' : ''}><th scope="row">${SIDE[x.row.side] ?? A.esc(x.row.side)}</th><td>${x.row.date ? day(x.row.date) : '–'}</td><td title="${A.esc(x.row.comment ?? '')}">${A.esc(x.row.bucketName)}</td><td class="num">${qty(x.row.qty, rec)}</td><td class="num">${price(x.row.price, cur)}</td><td>${A.esc(x.why)}</td></tr>`).join('')}</tbody></table></div>` });
+    const problems = chk.qty.length + chk.dates.length + chk.noBroker.length + chk.noBucket.filter(x => !x.round).length;
+    // Opens on the first kind of mismatch there is, or on the matches.
+    A.ls.set('ybTab:rec', (sections.find(s => !['matched', 'combined'].includes(s.id) && s.rows.length && !(s.id === 'noBucket' && s.rows.every(x => x.round))) ?? sections.find(s => s.id === 'matched')).id);
+    A.view.innerHTML = `${kit.hero(rec.symbol, [rec.name, from ? from.name : 'All buckets'].filter(Boolean).join(' · '), up)}
+      <div class="scroll"><div class="pay-page pf-page">
+        <div class="stats five">
+          ${kit.stat('In the buckets', qty(rec.yahooQty, rec), A.esc(rec.buckets.join(', ')) || 'None')}
+          ${kit.stat('At the brokers', qty(rec.held, rec), A.esc(rec.heldAt.join(', ')) || 'Not held')}
+          ${kit.stat('Status', badge(rec), A.esc(describe(rec)))}
+          ${kit.stat('Matching records', String(chk.matched.length), `${A.plural(chk.matched.length + chk.dates.length + chk.qty.length + chk.combined.length, 'pair')} found`)}
+          ${kit.stat('To check', String(problems), problems ? 'Records that differ' : 'Every record lines up')}
+        </div>
+        ${rec.mode === 'total' ? `<div class="banner">${icon('info')}<span>A bucket holding this ticker is reconciled by total shares only, so its single records don't have to match.</span></div>` : ''}
+        ${rec.status === 'split' || rec.applySplits ? `<div class="banner">${icon('info')}<span>Quantities are as typed, before splits and bonuses Yahoo hasn't applied, on both sides.</span></div>` : ''}
+        <div class="yb-recs">${tabbed('rec', sections.filter(s => s.rows.length || s.id === 'matched').map(s => ({ id: s.id, label: s.label, count: s.rows.length, html: `<section class="panel"><h2>${s.label} · ${s.rows.length}</h2>${s.html()}</section>` })))}</div>
+        <p class="muted small chart-note">Each side is taken day by day, as Yahoo often holds a day's fills as one row. Broker trades are as made, before later splits and bonuses, and intraday trades are left out. Hover over a bucket to see its comments.</p>
+      </div></div>`;
+    return bind();
+  }
+
   /* ---------- one bucket ---------- */
   const bucket = tab && !tab.startsWith('~') ? buckets.find(b => b.id === tab) : null;
   if (bucket) {
@@ -200,14 +297,14 @@ export function bucketsView(r, kit) {
     const row = h => {
       const cur = curOf(h.rec);
       const adjusted = Math.abs(h.adj - h.qty) > EPS;
-      return `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th>
+      return `<tr><th scope="row">${symLink(bucket, h.rec, h.symbol)}${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th>
         <td class="num">${qty(h.qty, h.rec ?? h)}</td><td class="num">${price(h.avg, cur)}</td><td class="num">${money(h.cost, cur)}</td><td class="num">${price(h.price, cur)}</td>
         <td class="num">${money(h.shown, cur)}</td><td class="num">${adjusted ? `<b>${qty(h.adj, h.rec ?? h)}</b>` : '<span class="muted">same</span>'}</td><td class="num">${money(h.value, cur)}</td>
         <td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, cur)}</td><td>${h.left ? leftBadge(h.left) : badge(h.rec)}</td></tr>`;
     };
     const mode = modeOf(bucket);
     const modeHelp = { full: 'Each buy and sale is matched to your brokers\' trades.', total: 'Only the total of each ticker has to match your brokers; single rows, such as rewards added together, aren\'t checked.', skip: 'Left out of the reconciliation, such as a bucket kept for its history.' };
-    A.view.innerHTML = `${kit.hero(bucket.name, [bucket.folder, A.plural(t.count, 'holding')].filter(Boolean).join(' · '), HOME)}
+    A.view.innerHTML = `${kit.hero(bucket.name, [bucket.folder, spanText(bucket), A.plural(t.count, 'holding')].filter(Boolean).join(' · '), HOME)}
       <div class="scroll"><div class="pay-page pf-page">
         <div class="stats five">
           ${kit.stat('Cost', money(t.cost, t.cur), 'What Yahoo has as paid, less sales')}
@@ -319,7 +416,7 @@ export function bucketsView(r, kit) {
     const within = all.length - list.length;
     const pick = `<div class="pf-period-row yb-mode" role="group" aria-label="Date tolerance"><span class="muted small">Tolerance</span>${[0, 1, 2, 3, 4, 5].map(n => `<button class="yb-badge yb-muted" data-act="pf-yb-datetol" data-days="${n}" aria-pressed="${n === tol}">${n ? `±${n} day${n === 1 ? '' : 's'}` : 'None'}</button>`).join('')}</div>`;
     const note = tol ? `${A.plural(within, 'trade')} within ±${tol} day${tol === 1 ? '' : 's'}, such as one entered on its settlement day, ${within === 1 ? 'is' : 'are'} left out.` : 'Every date difference is shown.';
-    const tr = x => `<tr><th scope="row"><span class="yb-sym">${A.esc(x.symbol)}</span></th><td>${x.side === 'sell' ? 'Sale' : 'Buy'}</td><td class="num">${qty(x.qty, x)}</td><td>${day(x.yahooDate)}</td><td>${day(x.brokerDate)}</td>
+    const tr = x => `<tr><th scope="row">${symLink(null, recon.find(r => r.key === x.key) ?? recon.find(r => r.symbol === x.symbol), x.symbol)}</th><td>${x.side === 'sell' ? 'Sale' : 'Buy'}</td><td class="num">${qty(x.qty, x)}</td><td>${day(x.yahooDate)}</td><td>${day(x.brokerDate)}</td>
       <td class="num ${Math.abs(x.days) > 5 ? 'down' : 'muted'}">${x.days > 0 ? '+' : ''}${x.days}</td><td>${A.esc(x.buckets.join(', '))}</td><td>${A.esc(x.brokers.join(', '))}</td></tr>`;
     return `<section class="panel"><details class="pf-details"${list.length ? ' open' : ''}><summary>Dates that differ · ${list.length}${tol ? ` <span class="muted small">beyond ±${tol} day${tol === 1 ? '' : 's'}, of ${all.length}</span>` : ''}</summary>
       ${pick}
@@ -336,7 +433,7 @@ export function bucketsView(r, kit) {
     const rows = x => x.yahoo.rows.map(r => `${qty(r.qty, x)} on ${day(r.date)} in ${A.esc(r.bucket)}`).join('<br>') || '<span class="muted">none</span>';
     const status = x => (x.matches ? '<span class="yb-badge yb-up">Matches</span>'
       : `<span class="yb-badge yb-warn" title="${A.esc(x.diff > 0 ? 'Your brokers credited more than Yahoo has as credits.' : 'Yahoo has more as credits than your brokers credited; a bought lot may be counted in with them.')}">${x.diff > 0 ? 'More at brokers' : 'More in Yahoo'}</span>`);
-    const tr = x => `<tr><th scope="row"><span class="yb-sym">${A.esc(x.symbol)}</span></th><td class="num">${qty(x.broker.qty, x)}</td><td>${credited(x)}</td>
+    const tr = x => `<tr><th scope="row">${symLink(null, recon.find(r => r.key === x.key) ?? recon.find(r => r.symbol === x.symbol), x.symbol)}</th><td class="num">${qty(x.broker.qty, x)}</td><td>${credited(x)}</td>
       <td class="num">${qty(x.yahoo.qty, x)}</td><td>${rows(x)}</td><td class="num ${x.matches ? '' : tone(x.diff)}">${x.matches ? '' : qty(x.diff, x)}</td><td>${status(x)}</td></tr>`;
     return `<section class="panel"><h2>Rewards and credits · ${list.length}</h2>
       <p class="muted small chart-note">Coins or units credited at no cost, such as rewards and earn interest, are often added to Yahoo as one row on any date, so they are compared by their totals. ${off ? `${off} ${off === 1 ? "doesn't" : "don't"} add up.` : 'All add up.'}</p>
@@ -369,7 +466,7 @@ export function bucketsView(r, kit) {
     const mapped = recon.filter(x => x.mappedFrom.length);
     const reconRow = rec => {
       const cur = curOf(rec);
-      return `<tr><th scope="row"><span class="yb-sym">${A.esc(rec.symbol)}</span>${rec.name ? `<span class="muted small yb-name">${A.esc(rec.name)}</span>` : ''}${rec.yahooSymbols.length && rec.yahooSymbols[0] !== rec.symbol ? `<span class="muted small yb-name">Yahoo: ${A.esc(rec.yahooSymbols.join(', '))}</span>` : ''}</th>
+      return `<tr><th scope="row">${symLink(null, rec, rec.symbol)}${rec.name ? `<span class="muted small yb-name">${A.esc(rec.name)}</span>` : ''}${rec.yahooSymbols.length && rec.yahooSymbols[0] !== rec.symbol ? `<span class="muted small yb-name">Yahoo: ${A.esc(rec.yahooSymbols.join(', '))}</span>` : ''}</th>
         <td class="num">${qty(rec.yahooQty, rec)}</td><td class="num">${qty(rec.held, rec)}</td><td class="num ${tone(rec.delta)}">${rec.status === 'missing' || rec.status === 'nobroker' ? '' : qty(rec.delta, rec)}</td>
         <td class="num">${rec.price != null && Math.abs(rec.delta) > EPS && !['nobroker', 'moved'].includes(rec.status) ? money(Math.abs(rec.delta) * rec.price, cur) : ''}</td>
         <td>${A.esc(rec.buckets.join(', ')) || '<span class="muted">none</span>'}</td>
@@ -444,7 +541,7 @@ export function bucketsView(r, kit) {
         ...folders.map(f => ({ id: `f:${f}`, label: f || 'Portfolios', count: all.filter(x => x.b.folder === f).length, html: `<section class="panel"><h2>${A.esc(f || 'Portfolios')}</h2>
         <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
           <thead><tr><th>Portfolio</th><th class="num">Holdings</th><th class="num">Cost</th><th class="num">As Yahoo shows</th><th class="num">Corrected value</th><th class="num">Gain</th><th class="num">Gain %</th><th>Held at</th><th class="num">To check</th></tr></thead>
-          <tbody>${all.filter(x => x.b.folder === f).map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a>${modeBadge(b)}</th><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
+          <tbody>${all.filter(x => x.b.folder === f).map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a>${ageBadge(b)}${modeBadge(b)}</th><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
             <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="yb-held-at">${brokersOf.get(b.id).map(x => `<span class="yb-held${x.broker === NONE ? ' yb-held-none' : ''}">${A.esc(x.broker)}</span>`).join('')}</td><td class="num">${modeOf(b) === 'skip' ? '<span class="muted">–</span>' : issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
           ${folderFoot(all.filter(x => x.b.folder === f))}
         </table></div></section>` })),

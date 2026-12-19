@@ -443,7 +443,7 @@ function parseRoute(hash) {
     const base = { name: 'portfolio', section: p[1] };
     if (!p[2]) return { ...base, page: 'home' };
     if (p[2] === 'add') return { ...base, page: 'add' };
-    if (p[2] === 'reports' || p[2] === 'analysis') return { ...base, page: p[2], tab: p[3] };
+    if (p[2] === 'reports' || p[2] === 'analysis' || p[2] === 'fundamental') return { ...base, page: p[2], tab: p[3] };
     if (p[2] === 'transfers') return { ...base, page: 'transfers' };
     if (p[2] === 'consolidated') return { ...base, page: 'consolidated' };
     if (p[2] === 'buckets') return { ...base, page: 'buckets', tab: p.slice(3).join('/') || undefined };
@@ -604,7 +604,7 @@ function renderDrawer() {
 
   const payPage = ['add', 'edit', 'p'].includes(r.page) ? 'manage' : r.page;
   const pages = sec?.id === 'payments' ? PAY_PAGES : sec?.id === 'retirals' ? retiralsNav() : sec?.id === 'loans' ? loansNav() : sec?.id === 'banks' ? banksNav() : sec?.id === 'networth' ? networthNav() : sec?.app ? portfolioNav() : [];
-  const current = sec?.id === 'payments' ? payPage : ['reports', 'analysis', 'transfers', 'consolidated', 'buckets', 'data', 'disclosure'].includes(r.page) ? r.page : r.id ?? 'home';
+  const current = sec?.id === 'payments' ? payPage : ['reports', 'analysis', 'fundamental', 'transfers', 'consolidated', 'buckets', 'data', 'disclosure'].includes(r.page) ? r.page : r.id ?? 'home';
   const pageLink = p => row(current === p.id, `<a class="label" href="${p.href}">${icon(p.icon)}<span>${esc(p.name)}</span></a>`);
   // Open by default, so the stored key means closed. A closed group marks the page inside it.
   const pageGroup = p => {

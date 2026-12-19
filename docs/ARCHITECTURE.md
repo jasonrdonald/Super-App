@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.64.0**.
+Version described: **1.65.0**.
 
 ---
 
@@ -84,7 +84,8 @@ js/
 
   ── Section views (render HTML, handle actions) ──
   payments-view.js       Payments dashboard, list, report
-  portfolio-view.js      Portfolio: dashboard, brokers, holdings grids, reports, analysis, imports timeline…
+  portfolio-view.js      Portfolio: dashboard, brokers, holdings grids, reports, portfolio and fundamental analysis, imports timeline…
+  lifecycle.js           Company life-cycle stages, industry lenses and stage-weighted scores
   retirals-view.js       Retirals dashboard + EPF / NPS / PPF / LIC pages
   loans-view.js          Loans list, loan page, charts, revisions
   banks-view.js          Bank accounts: balances, interest income report, account pages
@@ -218,7 +219,7 @@ The app uses hash routing (`#/…`). `parseRoute()` in `app.js` turns the hash i
 | `#/nb/<id>`, `#/nb/<id>/archive`, `#/nb/<id>/m/YYYY-MM` | Notebook list, archive, month |
 | `#/note/<id>` | Note editor / preview |
 | `#/s/payments/<page>/<id?>` | Payments |
-| `#/s/portfolio[/add\|reports\|analysis\|transfers\|consolidated\|buckets[/<id>\|~recon\|~fix\|~broker/<name>]\|data\|imports\|disclosure]` | Portfolio pages |
+| `#/s/portfolio[/add\|reports\|analysis\|fundamental\|transfers\|consolidated\|buckets[/<id>\|~recon\|~fix\|~broker/<name>]\|data\|imports\|disclosure]` | Portfolio pages |
 | `#/s/portfolio/a/<acct>[/<page>]`, `…/a/<acct>/h/<symbol>` | Broker page, trades, reconcile, stock |
 | `#/s/retirals[/t/<type>\|/a/<id>[/edit]\|/lic]` | Retirals dashboard, kind page, account, LIC form |
 | `#/s/loans[/l/<id>]` | Loans |

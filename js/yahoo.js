@@ -830,3 +830,54 @@ export function creditTotals(recon) {
   }
   return out.sort((a, b) => a.matches - b.matches || a.symbol.localeCompare(b.symbol));
 }
+
+// One ticker's records, bucket against broker, for checking them one by one: lots
+// on the same day and quantity match; the same quantity on another day, within six
+// weeks, is a date mismatch; the same day with another quantity is a quantity
+// mismatch; one row adding up several trades is combined; the rest are missing on one side. Yahoo often holds a day's fills as
+// one row, so each side is taken day by day. Split and bonus rows, lots listed again
+// under a new ticker and copies in a second bucket aren't trades, so they stay apart.
+export function recordCheck(rec) {
+  const apart = [
+    ...(rec.adjustments ?? []).map(row => ({ row, why: 'Split or bonus row' })),
+    ...(rec.relisted ?? []).map(row => ({ row, why: 'Listed again under the new ticker' })),
+    ...(rec.duplicates ?? []).map(d => ({ row: d.row, why: `Copy of a lot kept in ${d.keptIn}` })),
+  ];
+  const skip = new Set(apart.map(x => x.row));
+  const out = { matched: [], dates: [], qty: [], combined: [], noBroker: [], noBucket: [], apart, undated: [] };
+  for (const side of ['buy', 'sell']) {
+    const rows = rec.rows.filter(r => r.side === side && !skip.has(r));
+    out.undated.push(...rows.filter(r => !r.date).map(row => ({ side, row })));
+    const m = matchLots(side === 'buy' ? rec.brokerBuys ?? [] : rec.brokerSells ?? [], rows.filter(r => r.date));
+    for (const [y, b] of m.matched) (y.date === b.date ? out.matched : out.dates).push({ side, y, b, days: Math.round(Math.abs(Date.parse(y.date) - Date.parse(b.date)) / 864e5) });
+    const extra = [...m.extra], missing = [...m.missing];
+    for (const y of [...extra]) {
+      const b = missing.find(x => x.date === y.date) ?? missing.find(x => near(x.date, y.date));
+      if (!b) continue;
+      out.qty.push({ side, y, b, diff: b.qty - y.qty, days: Math.round(Math.abs(Date.parse(y.date) - Date.parse(b.date)) / 864e5) });
+      extra.splice(extra.indexOf(y), 1);
+      missing.splice(missing.indexOf(b), 1);
+    }
+    // One bucket row typed for several trades: the broker's lots up to its day, or a
+    // few days after, whose quantities add up to it.
+    for (const y of [...extra]) {
+      const before = missing.filter(b => Date.parse(b.date) <= Date.parse(y.date) + 3 * 864e5).sort((a, b) => b.date.localeCompare(a.date));
+      const pick = before.length > 1 ? subsetSum(before, y.qty) : null;
+      if (!pick || pick.length < 2) continue;
+      out.combined.push({ side, y, bs: pick.sort((a, b) => a.date.localeCompare(b.date)) });
+      extra.splice(extra.indexOf(y), 1);
+      for (const b of pick) missing.splice(missing.indexOf(b), 1);
+    }
+    out.noBroker.push(...extra.map(y => ({ side, y })));
+    out.noBucket.push(...missing.map(b => ({ side, b })));
+  }
+  // A buy and a sale of the same quantity within three months, both missing from the
+  // buckets, were a round trip that never changed what you held.
+  for (const x of out.noBucket.filter(x => x.side === 'buy')) {
+    const s = out.noBucket.find(o => o.side === 'sell' && !o.round && o.b.date >= x.b.date && near(o.b.date, x.b.date, 92) && sameQty(o.b.qty, x.b.qty));
+    if (s) { x.round = true; s.round = true; }
+  }
+  const byDate = (a, b) => ((a.y ?? a.b ?? a.row).date ?? '').localeCompare((b.y ?? b.b ?? b.row).date ?? '');
+  for (const k of ['matched', 'dates', 'qty', 'combined', 'noBroker', 'noBucket']) out[k].sort(byDate);
+  return out;
+}

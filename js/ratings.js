@@ -170,7 +170,7 @@ export function verdictRating(l) {
   let step = score >= 1.4 ? 0 : score >= 0.7 ? 1 : score > -0.4 ? 2 : score > -1.1 ? 3 : 4;
   if (l.profitability?.step >= 3) step = Math.max(step, 2);
   if (l.valuation?.label === 'Overvalued') step = Math.max(step, 1);
-  return rated('verdict', levels[step], `Score ${score > 0 ? '+' : ''}${score.toFixed(2)} of 2`);
+  return { ...rated('verdict', levels[step], `Score ${score > 0 ? '+' : ''}${score.toFixed(2)} of 2`), score };
 }
 
 // Puts group names in reading order, with the catch-alls last.

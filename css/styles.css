@@ -1295,3 +1295,157 @@ th.num .pf-th { justify-content: flex-end; }
 /* Market and report tabs: the flag sits beside the label. */
 .pf-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .pf-tabs .pf-flag { flex: none; }
+
+/* A Yahoo bucket's years of trading, with a live dot when it has trades this year
+   or an archive box when it doesn't. */
+.yb-age { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: .72rem; font-weight: 600; vertical-align: 1px; white-space: nowrap; }
+.yb-age .i { width: 12px; height: 12px; }
+.yb-age.yb-active { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
+.yb-age.yb-old { color: var(--muted); background: color-mix(in srgb, var(--muted) 14%, transparent); }
+.yb-live { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 0 currentColor; animation: yb-pulse 2s ease-out infinite; }
+@keyframes yb-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 60%, transparent); } 70%, 100% { box-shadow: 0 0 0 5px transparent; } }
+@media (prefers-reduced-motion: reduce) { .yb-live { animation: none; } }
+
+/* A ticker's records, bucket against broker. */
+.yb-sym-link { color: inherit; text-decoration: none; border-bottom: 1px dashed color-mix(in srgb, var(--accent) 60%, transparent); }
+.yb-sym-link:hover { color: var(--accent); }
+.yb-records th.yb-grp { text-align: center; padding: 6px 10px; font-size: .74rem; color: var(--muted); border-bottom: 1px solid var(--border); }
+.yb-records thead tr:last-child th { padding: 6px 10px; font-size: .76rem; color: var(--muted); }
+.yb-records td.yb-hl { background: color-mix(in srgb, var(--warn) 20%, var(--surface)); color: var(--text); font-weight: 600; }
+.yb-records tr.yb-here > * { box-shadow: inset 3px 0 0 -0px transparent; }
+.yb-records tr.yb-here > th:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.yb-none { display: flex; align-items: center; gap: 6px; }
+.yb-none .i { width: 16px; height: 16px; color: var(--good); }
+/* In a holdings table the marker sits on the ticker's line, before its name. */
+.holdings th[scope="row"] .yb-age { margin-left: 5px; padding: 0 6px; font-size: .68rem; }
+/* A demerged holding, aged from its parent's trades: dashed, with a branch icon. */
+.yb-age.yb-derived { background: transparent; border: 1px dashed currentColor; padding: 0 6px; }
+
+/* Third level of holdings groups, and the summary's nested rows and cards. */
+.pf-subgroup.pf-depth-2 { margin: 2px 0 10px 12px; padding-left: 10px; border-left: 2px solid var(--border); }
+.pf-subgroup h4 { margin: 8px 0 5px; font-size: .82rem; font-weight: 600; color: var(--muted); }
+.pf-subgroup h4 .muted { font-weight: 400; }
+.holdings.pf-summary tbody tr.pf-depth-0 th { font-weight: 650; }
+.holdings.pf-summary tbody tr.pf-depth-1 th { padding-left: 22px; font-weight: 500; }
+.holdings.pf-summary tbody tr.pf-depth-2 th { padding-left: 38px; font-weight: 400; color: var(--muted); }
+.holdings.pf-summary tbody tr.pf-depth-1 td, .holdings.pf-summary tbody tr.pf-depth-2 td { font-size: .8rem; }
+.pf-sum-card.pf-depth-1 { margin-left: 12px; }
+.pf-sum-card.pf-depth-2 { margin-left: 24px; padding: 10px 12px; }
+
+/* Asset types fold: a chevron that turns down when open. */
+details.pf-group > summary { list-style: none; cursor: pointer; }
+details.pf-group > summary::-webkit-details-marker { display: none; }
+details.pf-group > summary h2 { display: flex; align-items: center; gap: 6px; }
+details.pf-group > summary .i, .pf-fold .i { width: 16px; height: 16px; flex: none; transition: transform .15s; color: var(--muted); }
+details.pf-group[open] > summary .i, .pf-fold[aria-expanded="true"] .i { transform: rotate(90deg); }
+details.pf-group:not([open]) { margin-bottom: 8px; }
+.pf-fold { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0 4px 0 -4px; padding: 0; border: 0; border-radius: 6px; background: none; cursor: pointer; vertical-align: middle; }
+.pf-fold:hover { background: var(--accent-soft); }
+.pf-index-level[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { details.pf-group > summary .i, .pf-fold .i { transition: none; } }
+
+/* Group headings in the ratings table. */
+.rt-group-row { margin: 4px 0 8px; }
+.rt-table tr.rt-group th { position: static; text-align: left; padding: 10px 10px 6px; font-size: .86rem; font-weight: 650; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.rt-table tr.rt-group.rt-depth-1 th { padding-left: 22px; font-size: .8rem; font-weight: 600; background: var(--surface); color: var(--muted); }
+.rt-table tr.rt-group th .muted { font-weight: 400; }
+
+/* Fundamentals on a stock's page: each figure against its range. */
+.fx-ratings { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 14px; padding: 10px 12px; margin: 4px 0 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+.fx-rating { display: flex; flex-direction: column; gap: 4px; }
+.fx-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 6px; }
+.fx-bar { display: flex; width: 160px; height: 8px; border-radius: 99px; overflow: hidden; background: var(--border); }
+.fx-bar .fx-good { background: var(--good); } .fx-bar .fx-fair { background: var(--warn); } .fx-bar .fx-weak { background: var(--danger); }
+.fx-c-good { color: var(--good); } .fx-c-fair { color: var(--warn); } .fx-c-weak { color: var(--danger); }
+.fx-summary .switch { margin-left: auto; }
+.fx-group h3 { margin: 14px 0 6px; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.fx-facts { gap: 8px; }
+.fx { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); border-left-width: 3px; }
+.fx.fx-good { --fx: var(--good); } .fx.fx-fair { --fx: var(--warn); } .fx.fx-weak { --fx: var(--danger); }
+.fx[class*="fx-"] { border-left-color: var(--fx); background: color-mix(in srgb, var(--fx) 7%, var(--surface)); }
+.fx dd { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; white-space: normal; }
+.fx .fx-val { font-weight: 650; }
+.fx[class*="fx-"] .fx-val { color: var(--fx); }
+.fx-tag { font-size: .68rem; font-weight: 700; padding: 1px 7px; border-radius: 99px; color: var(--fx); background: color-mix(in srgb, var(--fx) 16%, transparent); }
+.fx-ref { display: block; margin-top: 4px; font-size: .7rem; line-height: 1.35; color: var(--muted); }
+/* A group's reference ranges, behind the info icon by its name. */
+.fx-group h3 { display: flex; align-items: center; gap: 6px; }
+.fx-info { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.fx-info .i { width: 15px; height: 15px; }
+.fx-info:hover, .fx-info[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
+.fx-help { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); font-size: .76rem; }
+.fx-help dl { display: grid; gap: 4px; margin: 0; }
+.fx-help dl > div { display: grid; grid-template-columns: minmax(110px, 160px) 1fr; gap: 10px; }
+.fx-help dt { font-weight: 600; } .fx-help dd { margin: 0; color: var(--muted); }
+.fx[title] { cursor: help; }
+/* A stock's page in tabs. */
+.pf-stock-tabs { margin-bottom: 12px; }
+.pf-stock-tabs .i { width: 15px; height: 15px; }
+
+/* A stock's market cap, verdict and rank among your stocks, above its tabs. */
+.pf-stock-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
+.pf-cap { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: .74rem; font-weight: 700; white-space: nowrap; color: var(--pc); background: color-mix(in srgb, var(--pc) 15%, transparent); border: 1px solid color-mix(in srgb, var(--pc) 35%, transparent); }
+.pf-cap-large { --pc: #5b8def; } .pf-cap-mid { --pc: #9b7be0; } .pf-cap-small { --pc: #d98a3d; } .pf-cap-micro { --pc: #c76b8f; }
+.pf-rank { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 10px; font-size: .8rem; color: var(--muted); border: 1px solid var(--border); background: var(--surface); }
+.pf-rank .i { width: 14px; height: 14px; color: var(--accent); }
+.pf-rank b { color: var(--text); }
+.pf-peers tr.pf-peer-me > * { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.pf-peers tr.pf-peer-me > th:first-of-type, .pf-peers tr.pf-peer-me > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+
+/* Life cycle: the six stages, scores and settings. */
+.lc-s-startup { --lc: #c76b8f; } .lc-s-young { --lc: #d98a3d; } .lc-s-high { --lc: #d6b23a; }
+.lc-s-matureGrowth { --lc: #4fb37a; } .lc-s-matureStable { --lc: #5b8def; } .lc-s-decline { --lc: #8a8f98; }
+.lc-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px 2px 6px; border-radius: 99px; font-size: .74rem; font-weight: 700; white-space: nowrap; color: var(--lc); background: color-mix(in srgb, var(--lc) 15%, transparent); border: 1px solid color-mix(in srgb, var(--lc) 35%, transparent); }
+.lc-badge .i { width: 13px; height: 13px; }
+.lc-stages { list-style: none; margin: 0 0 8px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; counter-reset: none; }
+.lc-stage { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 10px 12px; border-radius: 12px; cursor: pointer; color: var(--text); background: color-mix(in srgb, var(--lc) 6%, var(--surface)); border: 1px solid var(--border); border-top: 3px solid var(--lc); font: inherit; }
+.lc-stage:hover { border-color: color-mix(in srgb, var(--lc) 50%, var(--border)); }
+.lc-stage[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 16%, var(--surface)); border-color: var(--lc); }
+.lc-top { display: flex; align-items: center; gap: 6px; color: var(--lc); }
+.lc-top b { color: var(--text); }
+.lc-step { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: .68rem; font-weight: 700; color: var(--surface); background: var(--lc); }
+.lc-top .i { width: 16px; height: 16px; }
+.lc-count { font-size: .82rem; color: var(--muted); } .lc-count b { color: var(--text); font-size: 1.05rem; }
+.lc-stage small { color: var(--muted); font-size: .72rem; line-height: 1.35; }
+.lc-drives b { color: var(--text); font-weight: 600; }
+.lc-table td, .lc-table th { white-space: nowrap; }
+.lc-table th .pf-cap { margin-left: 6px; font-size: .64rem; padding: 1px 6px; }
+.lc-lens { color: var(--muted); font-size: .8rem; }
+.lc-good { --lt: #4fb37a; } .lc-fair { --lt: #d9a23d; } .lc-weak { --lt: #e0605a; }
+.lc-f { color: var(--lt, var(--muted)); font-weight: 600; cursor: help; }
+.lc-f.lc-off { color: var(--muted); opacity: .45; font-weight: 400; }
+.lc-score { display: inline-flex; align-items: baseline; gap: 5px; padding: 2px 9px; border-radius: 8px; font-weight: 700; color: var(--lt, var(--muted)); background: color-mix(in srgb, var(--lt, var(--muted)) 14%, transparent); }
+.lc-score small { font-weight: 600; font-size: .72rem; }
+.lc-mult { padding: 1px 7px; border-radius: 6px; font-size: .8rem; color: var(--fx, var(--text)); background: color-mix(in srgb, var(--fx, transparent) 12%, transparent); }
+.lc-weights th, .lc-weights td { white-space: nowrap; }
+.lc-num { width: 64px; padding: 4px 6px; text-align: right; }
+.lc-weights .lc-total td { font-weight: 700; }
+.lc-rules { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 8px; }
+.lc-rules li { line-height: 1.9; }
+.lc-rules .lc-num { width: 70px; margin: 0 2px; }
+.lc-lenses { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.lc-lens-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.lc-lens-card h3 { margin: 0 0 4px; font-size: .92rem; }
+.lc-lens-card p { margin: 4px 0; }
+.lc-lens-line { font-size: .84rem; }
+.lc-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.lc-chip { padding: 2px 8px; border-radius: 99px; font: inherit; font-size: .7rem; cursor: pointer; color: var(--text); background: var(--surface-2, transparent); border: 1px solid var(--border); }
+.lc-chip.lc-skip { color: var(--muted); text-decoration: line-through; opacity: .6; border-style: dashed; }
+.lc-chip.lc-add { cursor: default; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.lc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
+.lc-factors { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin: 10px 0; }
+.lc-factor { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); border-left: 3px solid var(--lt, var(--border)); background: var(--surface); }
+.lc-factor.lc-off { opacity: .55; }
+.lc-factor-head { display: flex; align-items: baseline; gap: 8px; }
+.lc-factor-score { margin-left: auto; font-weight: 700; color: var(--lt, var(--muted)); }
+.lc-bar { height: 4px; margin: 6px 0; border-radius: 4px; background: var(--border); overflow: hidden; }
+.lc-bar span { display: block; height: 100%; background: var(--lt, var(--muted)); }
+.lc-figs { display: flex; flex-wrap: wrap; gap: 4px; }
+.lc-fig { font-size: .72rem; padding: 1px 7px; border-radius: 6px; color: var(--muted); border: 1px solid var(--border); }
+.lc-fig b { color: var(--fx, var(--text)); }
+.lc-fig.lc-none { opacity: .6; }
+.fx.fx-na { opacity: .55; }
+.fx-na-tag { margin-left: 6px; font-size: .66rem; padding: 0 5px; border-radius: 4px; border: 1px dashed var(--border); color: var(--muted); }
+.lc-mult.fx-good, .lc-fig.fx-good { --fx: var(--good); } .lc-mult.fx-fair, .lc-fig.fx-fair { --fx: var(--warn); } .lc-mult.fx-weak, .lc-fig.fx-weak { --fx: var(--danger); }
+.lc-good { --lt: var(--good); } .lc-fair { --lt: var(--warn); } .lc-weak { --lt: var(--danger); }
+.lc-read { font-size: .82rem; margin: 6px 0; color: var(--muted); } .lc-read b { color: var(--text); }
