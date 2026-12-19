@@ -1409,7 +1409,8 @@ details.pf-group:not([open]) { margin-bottom: 8px; }
 .lc-stage small { color: var(--muted); font-size: .72rem; line-height: 1.35; }
 .lc-drives b { color: var(--text); font-weight: 600; }
 .lc-table td, .lc-table th { white-space: nowrap; }
-.lc-table th .pf-cap { margin-left: 6px; font-size: .64rem; padding: 1px 6px; }
+.lc-table thead th { white-space: normal; min-width: 64px; max-width: 96px; line-height: 1.25; vertical-align: bottom; }
+.lc-table td.lc-lens { white-space: normal; min-width: 110px; max-width: 150px; line-height: 1.3; }
 .lc-lens { color: var(--muted); font-size: .8rem; }
 .lc-good { --lt: #4fb37a; } .lc-fair { --lt: #d9a23d; } .lc-weak { --lt: #e0605a; }
 .lc-f { color: var(--lt, var(--muted)); font-weight: 600; cursor: help; }
@@ -1449,3 +1450,8 @@ details.pf-group:not([open]) { margin-bottom: 8px; }
 .lc-mult.fx-good, .lc-fig.fx-good { --fx: var(--good); } .lc-mult.fx-fair, .lc-fig.fx-fair { --fx: var(--warn); } .lc-mult.fx-weak, .lc-fig.fx-weak { --fx: var(--danger); }
 .lc-good { --lt: var(--good); } .lc-fair { --lt: var(--warn); } .lc-weak { --lt: var(--danger); }
 .lc-read { font-size: .82rem; margin: 6px 0; color: var(--muted); } .lc-read b { color: var(--text); }
+.pf-index-tabs { margin: 4px 0 10px; }
+.pf-section-tabs { margin: 4px 0 12px; }
+.lc-ranks td.lc-rank { color: var(--muted); font-weight: 600; width: 1%; }
+.lc-ranks thead th { max-width: none; }
+.lc-table thead th { padding: 6px 10px; }

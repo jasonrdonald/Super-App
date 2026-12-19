@@ -2091,7 +2091,7 @@ function disclosureView() {
 
 const R = { broker: 'all', year: 'all' };
 const ANALYSIS = { goals: 'Milestones', metrics: 'Metrics' };
-const FUNDAMENTAL = { rating: 'Ratings', lifecycle: 'Life cycle' };
+const FUNDAMENTAL = { rating: 'Ratings', lifecycle: 'Life cycle', lcrank: 'Life cycle ranks' };
 // Reports, Portfolio analysis and Fundamental analysis share one page, each with its tabs.
 const REPORT_PAGES = {
   reports: { title: 'Reports', tabs: null, first: 'dividends' },
@@ -3912,24 +3912,47 @@ const ratingChip = (scale, r) => (r
   : '<span class="muted small">Not rated</span>');
 
 const RATE_COLUMNS = [
-  ['symbol', 'Ticker'], ['verdict', 'Verdict'], ['value', 'Market value'], ['perf1w', '1W'], ['perf1m', '1M'], ['perf3m', '3M'], ['perf6m', '6M'], ['perf1y', '1Y'], ['perf5y', '5Y'],
+  ['symbol', 'Ticker'], ['verdict', 'Verdict'], ['marketCap', 'Market cap'], ['perf1w', '1W'], ['perf1m', '1M'], ['perf3m', '3M'], ['perf6m', '6M'], ['perf1y', '1Y'], ['perf5y', '5Y'],
   ...Object.entries(RATING_SCALES).filter(([k]) => k !== 'verdict').map(([k, s]) => [k, s.label]),
 ];
 const RETURN_KEYS = ['perf1w', 'perf1m', 'perf3m', 'perf6m', 'perf1y', 'perf5y'];
-const rateSort = { key: 'value', dir: -1 };
+const rateSort = { key: 'verdict', dir: -1 };
 const rateFilter = {};
 const NOT_RATED = 'Not rated';
 const returnsHidden = () => A.ls.get('pfRateHideReturns', false);
 const ratingName = (l, scale) => l[scale]?.label ?? NOT_RATED;
-// The stocks table groups by Nifty index, on a switch, then by market cap or sector.
+// The stocks table is filtered by Nifty index and sector, and grouped by market cap or sector.
 const RATE_GROUPS = { none: 'None', cap: 'Market cap', sector: 'Sector' };
 const rateGroup = () => (RATE_GROUPS[A.ls.get('pfRateGroup', 'none')] ? A.ls.get('pfRateGroup', 'none') : 'none');
-const rateIndex = () => A.ls.get('pfRateIndex', true);
-function rateTree(rows) {
+function rateTree(rows, withIndex = false) {
   syncMembers();
   const by = (key, list) => orderBands(key, new Set(list.map(l => bandOf(key, l)))).map(name => ({ name, rows: list.filter(l => bandOf(key, l) === name) }));
   const second = list => (rateGroup() === 'none' ? [] : by(rateGroup(), list));
-  return rateIndex() ? by('index', rows).map(n => ({ ...n, kids: second(n.rows) })) : second(rows);
+  return withIndex ? by('index', rows).map(n => ({ ...n, kids: second(n.rows) })) : second(rows);
+}
+
+// A page's sections as tabs, one shown at a time; the choice is kept under `key`.
+function sectionTabs(key, sections) {
+  const saved = A.ls.get(key, sections[0].id);
+  const pick = sections.some(s => s.id === saved) ? saved : sections[0].id;
+  return `<div class="seg pf-assets pf-tabs pf-section-tabs" role="tablist" aria-label="Sections">${sections.map(s => `<button role="tab" data-section-tab="${A.esc(s.id)}" data-key="${key}" aria-pressed="${s.id === pick}" aria-selected="${s.id === pick}"><span>${A.esc(s.label)}</span>${s.count != null ? ` <span class="muted small">${s.count}</span>` : ''}</button>`).join('')}</div>
+    ${sections.find(s => s.id === pick).html}`;
+}
+
+// With the Index level on, a tab for each Nifty index over a table, and one for
+// all of them; the choice is kept under `key`. Returns the tabs and the rows to show.
+function indexTabs(key, rows) {
+  syncMembers();
+  const names = orderBands('index', new Set(rows.map(l => bandOf('index', l))));
+  const saved = A.ls.get(key, 'all');
+  const pick = names.includes(saved) ? saved : 'all';
+  const inIndex = name => rows.filter(l => bandOf('index', l) === name);
+  const tab = (id, label, n) => `<button role="tab" data-index-tab="${A.esc(id)}" data-key="${key}" aria-pressed="${id === pick}" aria-selected="${id === pick}"><span>${A.esc(label)}</span> <span class="muted small">${n}</span></button>`;
+  return {
+    all: pick === 'all',
+    rows: pick === 'all' ? rows : inIndex(pick),
+    html: `<div class="seg pf-assets pf-tabs pf-index-tabs" role="tablist" aria-label="Nifty index">${tab('all', 'All', rows.length)}${names.map(n => tab(n, n, inIndex(n).length)).join('')}</div>`,
+  };
 }
 
 // One dropdown a rating, with how many stocks each choice has among your stocks.
@@ -3954,33 +3977,35 @@ function ratingLegend(scale, list) {
   </div>`;
 }
 
-// The table's rows under group headings, each with its count and share of its
-// parent's value, as on the holdings pages.
-function rateBody(rows, cols, row) {
-  const tree = rateTree(rows);
+// The table's rows under group headings, each with its count. Fundamental
+// analysis is about the tickers, so it shows nothing of what you hold.
+function rateBody(rows, cols, row, withIndex) {
+  const tree = rateTree(rows, withIndex);
   if (!tree.length) return rows.map(row).join('');
-  const total = rows.reduce((n, l) => n + (l.value ?? 0), 0);
-  const node = (n, depth, total) => {
-    const value = n.rows.reduce((t, l) => t + (l.value ?? 0), 0);
-    const head = `<tr class="rt-group rt-depth-${depth}"><th colspan="${cols}">${A.esc(n.name)} <span class="muted">· ${n.rows.length}${total ? ` · ${(value / total * 100).toFixed(1)}%` : ''}</span></th></tr>`;
-    return head + (n.kids?.length ? n.kids.map(k => node(k, depth + 1, value)).join('') : n.rows.map(row).join(''));
+  const node = (n, depth) => {
+    const head = `<tr class="rt-group rt-depth-${depth}"><th colspan="${cols}">${A.esc(n.name)} <span class="muted">· ${n.rows.length}</span></th></tr>`;
+    return head + (n.kids?.length ? n.kids.map(k => node(k, depth + 1)).join('') : n.rows.map(row).join(''));
   };
-  return tree.map(n => node(n, 0, total)).join('');
+  return tree.map(n => node(n, 0)).join('');
+}
+
+// Fundamental analysis covers every Indian stock you hold, at any broker, one
+// line a ticker; it has no broker choice, as it's about the companies.
+function fundamentalStocks() {
+  return heldByTicker(accounts().map(a => ({ account: a, c: computed(a) })).flatMap(({ account, c }) => (isUsd(account) ? [] : c.lines.filter(l => l.group === 'Stocks' && perfType(account, l) === 'Indian stocks').map(l => ({ ...l, account }))))).map(mergeLines);
 }
 
 function ratingReport() {
-  const brokers = reportBrokers();
-  const filters = reportFilters(null, `<label class="switch pf-detail"><input type="checkbox" id="r-hide-returns"${returnsHidden() ? ' checked' : ''}><span>Hide returns</span></label>`);
-  const indian = brokers.flatMap(({ account, c }) => (isUsd(account) ? [] : c.lines.filter(l => l.group === 'Stocks' && perfType(account, l) === 'Indian stocks').map(l => ({ ...l, account }))));
+  const filters = `<div class="pf-sort pf-filters"><span class="pf-checks"><label class="switch pf-detail"><input type="checkbox" id="r-hide-returns"${returnsHidden() ? ' checked' : ''}><span>Hide returns</span></label></span></div>`;
   const sectors = A.S.market.find(m => m.symbol === SECTOR_PE_KEY)?.f ?? {};
-  const list = heldByTicker(indian).map(mergeLines).map(l => {
+  const list = fundamentalStocks().map(l => {
     const ratings = { momentum: momentumRating(l), growth: growthRating(l), valuation: valuationRating(l, sectors[l.sector]), profitability: profitabilityRating(l) };
     return { ...l, ...ratings, verdict: verdictRating(ratings) };
   });
-  if (!list.length) return `${filters}<div class="empty">${icon('chart')}<p>No Indian stocks for this selection.</p></div>`;
+  if (!list.length) return `${filters}<div class="empty">${icon('chart')}<p>No Indian stocks held.</p></div>`;
   const sortValue = (l, key) => (RATING_SCALES[key] ? l[key]?.rank ?? -1 : l[key] ?? -Infinity);
   const hide = returnsHidden();
-  if (hide && RETURN_KEYS.includes(rateSort.key)) Object.assign(rateSort, { key: 'value', dir: -1 });
+  if (hide && RETURN_KEYS.includes(rateSort.key)) Object.assign(rateSort, { key: 'verdict', dir: -1 });
   const shownColumns = RATE_COLUMNS.filter(([key]) => !hide || !RETURN_KEYS.includes(key));
   const matching = list.filter(l => Object.entries(rateFilter).every(([k, want]) => !want || ratingName(l, k) === want));
   const rows = [...matching].sort((a, b) => (rateSort.key === 'symbol' ? a.symbol.localeCompare(b.symbol) : sortValue(a, rateSort.key) - sortValue(b, rateSort.key)) * rateSort.dir);
@@ -3989,32 +4014,48 @@ function ratingReport() {
     return `<th${key === 'symbol' || RATING_SCALES[key] ? '' : ' class="num"'} aria-sort="${on ? (rateSort.dir > 0 ? 'ascending' : 'descending') : 'none'}"><span class="pf-th"><button data-sort="${key}" data-rate="${key}">${label}${on ? (rateSort.dir > 0 ? ' ▲' : ' ▼') : ''}</button></span></th>`;
   };
   const stale = !list.some(l => l.allHigh != null) || !Object.keys(sectors).length;
+  // Index and sector, each All by default; the choices list every stock you hold,
+  // with how many match the rating filters.
+  syncMembers();
+  const NONE = 'Unclassified';
+  const sectorOf = l => l.sector || NONE;
+  const indexes = orderBands('index', new Set(list.map(l => bandOf('index', l))));
+  const index = indexes.includes(A.ls.get('pfRateIndexPick', 'all')) ? A.ls.get('pfRateIndexPick', 'all') : 'all';
+  const inIndex = l => index === 'all' || bandOf('index', l) === index;
+  const sectorNames = [...new Set(list.filter(inIndex).map(sectorOf))].sort((a, b) => (a === NONE) - (b === NONE) || a.localeCompare(b));
+  const sector = sectorNames.includes(A.ls.get('pfRateSector', 'all')) ? A.ls.get('pfRateSector', 'all') : 'all';
+  const shown = rows.filter(l => inIndex(l) && (sector === 'all' || sectorOf(l) === sector));
+  const pickList = (id, label, value, names, count) => `<label for="${id}">${label}</label>
+        <select class="select" id="${id}"><option value="all">All (${count(() => true)})</option>${names.map(n => `<option value="${A.esc(n)}"${n === value ? ' selected' : ''}>${A.esc(n)} (${count(n)})</option>`).join('')}</select>`;
+  const indexPick = pickList('r-rate-index', 'Index', index, indexes, n => rows.filter(typeof n === 'function' ? n : l => bandOf('index', l) === n).length);
+  const sectorPick = pickList('r-rate-sector', 'Sector', sector, sectorNames, n => rows.filter(l => inIndex(l) && (typeof n === 'function' || sectorOf(l) === n)).length);
   return `${filters}
     <div class="period"><div class="status" id="pf-status">${statusLine()}</div><button class="btn sm" data-act="pf-refresh">${icon('restore')}<span>Refresh</span></button></div>
     ${stale ? `<p class="muted small chart-note">Press Refresh to load the figures behind these ratings.</p>` : ''}
-    <section class="panel"><h2>What the ratings mean${info('ratings')}</h2>
-      <div class="rt-scales">${Object.keys(RATING_SCALES).map(k => ratingLegend(k, list)).join('')}</div>
-    </section>
-    <section class="panel"><h2>Your Indian stocks (${rows.length === list.length ? list.length : `${rows.length} of ${list.length}`})</h2>
+    ${sectionTabs('pfRateTab', [{ id: 'stocks', label: 'Your stocks', count: shown.length, html: `<section class="panel"><h2>Your Indian stocks (${shown.length === list.length ? list.length : `${shown.length} of ${list.length}`})</h2>
       ${ratingFilters(list)}
+      <div class="pf-sort rt-group-row">${indexPick}</div>
+      <div class="pf-sort rt-group-row">${sectorPick}</div>
       <div class="pf-sort rt-group-row">
         <label for="r-rate-group">Group by</label>
         <select class="select" id="r-rate-group">${Object.entries(RATE_GROUPS).map(([k, label]) => `<option value="${k}"${k === rateGroup() ? ' selected' : ''}>${label}</option>`).join('')}</select>
-        <button class="btn sm pf-index-level" id="r-rate-index" aria-pressed="${rateIndex()}" title="Group by Nifty index first">${icon(rateIndex() ? 'check' : 'list')}<span>Index level</span></button>
       </div>
-      <p class="muted small chart-note">Returns are each stock's own price change, not your purchase. Verdicts and ratings are a fixed formula on public figures. They aren't investment advice, and they don't know your goals, tax or what you paid. Hover over a rating for its rule.</p>
-      ${rows.length ? '' : '<p class="muted small">No stocks match these filters.</p>'}
-      <div class="holdings-wrap"${rows.length ? '' : ' hidden'}><table class="holdings rt-table">
+      <p class="muted small chart-note">Returns are each stock's own price change. Verdicts and ratings are a fixed formula on public figures. They aren't investment advice, and they don't know your goals, tax or what you paid. Hover over a rating for its rule.</p>
+      ${shown.length ? '' : '<p class="muted small">No stocks match these filters.</p>'}
+      <div class="holdings-wrap"${shown.length ? '' : ' hidden'}><table class="holdings rt-table">
         <thead><tr>${shownColumns.map(head).join('')}</tr></thead>
-        <tbody>${rateBody(rows, shownColumns.length, l => `<tr>
+        <tbody>${rateBody(shown, shownColumns.length, l => `<tr>
           <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(l.name)}">${A.esc(l.symbol)}</a></th>
           <td>${ratingChip('verdict', l.verdict)}</td>
-          <td class="num">${money(l.value)}</td>
+          <td class="num">${l.marketCap == null ? '–' : crores(l.marketCap)}</td>
           ${hide ? '' : RETURN_KEYS.map(k => `<td class="num ${tone(l[k])}">${pct(l[k])}</td>`).join('')}
           ${Object.keys(RATING_SCALES).filter(k => k !== 'verdict').map(k => `<td>${ratingChip(k, l[k])}</td>`).join('')}
         </tr>`)}</tbody>
       </table></div>
-    </section>`;
+    </section>` },
+    { id: 'meaning', label: 'What the ratings mean', html: `<section class="panel"><h2>What the ratings mean${info('ratings')}</h2>
+      <div class="rt-scales">${Object.keys(RATING_SCALES).map(k => ratingLegend(k, list)).join('')}</div>
+    </section>` }])}`;
 }
 
 /* ---------- life cycle ---------- */
@@ -4045,14 +4086,11 @@ const lcFactorTitle = f => (f.figures.length
   : f.keys.length ? 'No figures yet' : 'Nothing counts here at this stage');
 
 function lifecycleReport() {
-  const brokers = reportBrokers();
-  const filters = reportFilters(null);
+  const filters = '';
   const settings = lcSettings();
-  const indian = brokers.flatMap(({ account, c }) => (isUsd(account) ? [] : c.lines.filter(l => l.group === 'Stocks' && perfType(account, l) === 'Indian stocks').map(l => ({ ...l, account }))));
-  const all = heldByTicker(indian).map(mergeLines).map(l => ({ ...l, lc: lifecycleScore(l, settings, lcRanges()) }));
-  if (!all.length) return `${filters}<div class="empty">${icon('chart')}<p>No Indian stocks for this selection.</p></div>`;
+  const all = fundamentalStocks().map(l => ({ ...l, lc: lifecycleScore(l, settings, lcRanges()) }));
+  if (!all.length) return `${filters}<div class="empty">${icon('chart')}<p>No Indian stocks held.</p></div>`;
   const staged = all.filter(l => l.lc);
-  const total = staged.reduce((n, l) => n + (l.value ?? 0), 0);
   const rows = staged.filter(l => !lcStage || l.lc.stage === lcStage);
   const unplaced = all.length - staged.length;
   const W = settings.weights;
@@ -4060,7 +4098,7 @@ function lifecycleReport() {
   const row = l => {
     const m = lcMultiple(l, l.lc);
     return `<tr>
-      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a>${capBadge(l)}</th>
+      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a></th>
       <td class="lc-lens" title="${A.esc(SECTOR_LENSES[l.lc.lens].lens)}">${A.esc(SECTOR_LENSES[l.lc.lens].label)}</td>
       <td class="num ${tone(l.lc.growth)}">${pct(l.lc.growth)}</td>
       <td class="num">${plainPct(l.operatingMargin ?? l.netMargin)}</td>
@@ -4069,52 +4107,50 @@ function lifecycleReport() {
       <td class="num"><span class="lc-score ${lcTone(l.lc.score)}">${l.lc.score ?? '–'}<small>${l.lc.label ?? ''}</small></span></td>
     </tr>`;
   };
-  // Stages, under the Nifty index on a switch; each share is of its parent.
-  const worth = list => list.reduce((n, l) => n + (l.value ?? 0), 0);
-  const share = (v, of) => (of ? (v / of * 100).toFixed(1) : 0);
-  const stages = (list, depth, of) => STAGE_KEYS.map(k => {
+  // Stages, under the Nifty index on a switch, each with its count.
+  const stages = (list, depth) => STAGE_KEYS.map(k => {
     const here = list.filter(l => l.lc.stage === k).sort((a, b) => (b.lc.score ?? -1) - (a.lc.score ?? -1));
     if (!here.length) return '';
-    return `<tr class="rt-group rt-depth-${depth}"><th colspan="${cols}">${lcBadge(k)} <span class="muted">· ${here.length} · ${share(worth(here), of)}% of value</span></th></tr>${here.map(row).join('')}`;
+    return `<tr class="rt-group rt-depth-${depth}"><th colspan="${cols}">${lcBadge(k)} <span class="muted">· ${here.length}</span></th></tr>${here.map(row).join('')}`;
   }).join('');
-  const byIndex = lcIndex();
-  if (byIndex) syncMembers();
-  const body = byIndex
+  // With the Index level on, a tab an index; the All tab groups by index, then stage.
+  const tabs = lcIndex() && rows.length ? indexTabs('pfLcIndexTab', rows) : null;
+  const body = tabs?.all
     ? orderBands('index', new Set(rows.map(l => bandOf('index', l)))).map(name => {
       const here = rows.filter(l => bandOf('index', l) === name);
-      return `<tr class="rt-group rt-depth-0"><th colspan="${cols}">${A.esc(name)} <span class="muted">· ${here.length} · ${share(worth(here), worth(rows))}% of value</span></th></tr>${stages(here, 1, worth(here))}`;
+      return `<tr class="rt-group rt-depth-0"><th colspan="${cols}">${A.esc(name)} <span class="muted">· ${here.length}</span></th></tr>${stages(here, 1)}`;
     }).join('')
-    : stages(rows, 0, worth(rows));
+    : stages(tabs ? tabs.rows : rows, 0);
   const t = settings.thresholds;
   const num = (id, v, step = 1) => `<input class="input lc-num" type="number" step="${step}" data-lc-threshold="${id}" value="${v}">`;
   const held = Object.fromEntries(LENS_KEYS.map(k => [k, all.filter(l => lensOf(l) === k)]));
   const lensMetrics = Object.keys(METRIC_LABELS).filter(m => !['perf1y', 'vsSma200'].includes(m));
   return `${filters}
     <div class="period"><div class="status" id="pf-status">${statusLine()}</div><button class="btn sm" data-act="pf-refresh">${icon('restore')}<span>Refresh</span></button></div>
-    <section class="panel"><h2>Where your stocks are in their life cycle</h2>
+    ${sectionTabs('pfLcTab', [{ id: 'stages', label: 'Stages', html: `<section class="panel"><h2>Where your stocks are in their life cycle</h2>
       <p class="muted small chart-note">After Aswath Damodaran's corporate life cycle. Each stock is placed by its own operating figures (revenue growth smoothed over the years and its operating margin), not by its sector's label, then scored on the figures that matter at that stage and in its industry. Press a stage to show only its stocks.</p>
       <ol class="lc-stages">${STAGE_KEYS.map((k, i) => {
         const list = staged.filter(l => l.lc.stage === k);
-        const value = list.reduce((n, l) => n + (l.value ?? 0), 0);
         return `<li><button class="lc-stage lc-s-${k}" data-lc-stage="${k}" aria-pressed="${lcStage === k}">
           <span class="lc-top"><span class="lc-step">${i + 1}</span>${icon(STAGES[k].icon)}<b>${STAGES[k].label}</b></span>
-          <span class="lc-count"><b>${list.length}</b> ${list.length === 1 ? 'stock' : 'stocks'} · ${total ? (value / total * 100).toFixed(0) : 0}%</span>
+          <span class="lc-count"><b>${list.length}</b> ${list.length === 1 ? 'stock' : 'stocks'}</span>
           <small>${A.esc(STAGES[k].about)}</small>
           <small class="lc-drives"><b>Drives value:</b> ${A.esc(STAGES[k].drives)}</small>
           <small class="lc-drives"><b>Priced on:</b> ${A.esc(STAGES[k].lens)}</small>
         </button></li>`;
       }).join('')}</ol>
       ${unplaced ? `<p class="muted small">${A.plural(unplaced, 'stock')} not placed: funds and trusts, or no figures yet. Press Refresh to load them.</p>` : ''}
-    </section>
-    <section class="panel"><h2>${lcStage ? `${STAGES[lcStage].label} stocks` : 'Stocks by stage'} (${rows.length})${lcStage ? ' <button class="btn sm" data-lc-stage="">Show all</button>' : ''}</h2>
+    </section>` },
+    { id: 'stocks', label: 'Stocks by stage', count: rows.length, html: `<section class="panel"><h2>${lcStage ? `${STAGES[lcStage].label} stocks` : 'Stocks by stage'} (${rows.length})${lcStage ? ' <button class="btn sm" data-lc-stage="">Show all</button>' : ''}</h2>
       <div class="pf-sort rt-group-row"><button class="btn sm pf-index-level" id="lc-index" aria-pressed="${lcIndex()}" title="Group by Nifty index first, then by stage">${icon(lcIndex() ? 'check' : 'list')}<span>Index level</span></button></div>
       <p class="muted small chart-note">Factor scores run 0 to 100: each figure counts good 1, fair 0 or weak −1 against its range (or its industry's), averaged, then the factors are weighted by the stage. Hover a score for the figures behind it; greyed factors carry no weight at that stage. A fixed formula on public figures, not advice.</p>
+      ${tabs?.html ?? ''}
       <div class="holdings-wrap"><table class="holdings rt-table lc-table">
         <thead><tr><th>Ticker</th><th>Read as</th><th class="num">Revenue growth</th><th class="num">Margin</th><th class="num">Fitting multiple</th>${FACTOR_KEYS.map(f => `<th class="num">${FACTORS[f].label}</th>`).join('')}<th class="num">Stage score</th></tr></thead>
         <tbody>${body || `<tr><td colspan="${cols}" class="muted">No stocks at this stage.</td></tr>`}</tbody>
       </table></div>
-    </section>
-    <section class="panel"><h2>Weights by stage</h2>
+    </section>` },
+    { id: 'weights', label: 'Weights by stage', html: `<section class="panel"><h2>Weights by stage</h2>
       <p class="muted small chart-note">How much each factor counts at each stage. A column is scaled to its own total, so it needn't add to 100. Hover a weight for the figures it covers at that stage.</p>
       <div class="holdings-wrap"><table class="holdings lc-weights">
         <thead><tr><th>Factor</th>${STAGE_KEYS.map(k => `<th class="num">${lcBadge(k)}</th>`).join('')}</tr></thead>
@@ -4125,8 +4161,8 @@ function lifecycleReport() {
         <tr class="lc-total"><th scope="row">Total</th>${STAGE_KEYS.map(k => `<td class="num">${FACTOR_KEYS.reduce((n, f) => n + (W[k][f] ?? 0), 0)}</td>`).join('')}</tr></tbody>
       </table></div>
       <button class="btn sm" data-lc-reset="weights">${icon('restore')}<span>Reset weights</span></button>
-    </section>
-    <section class="panel"><h2>Stage rules</h2>
+    </section>` },
+    { id: 'rules', label: 'Stage rules', html: `<section class="panel"><h2>Stage rules</h2>
       <p class="muted small chart-note">Checked in this order. Revenue growth is this year's averaged with the several-year rate; margin is the operating margin, or net where that's missing. Banks, insurers and lenders are placed on growth alone, as their margins don't compare.</p>
       <ol class="lc-rules">
         <li>${lcBadge('startup')} operating margin at or below ${num('startupMargin', t.startupMargin)}% while not shrinking.</li>
@@ -4137,8 +4173,8 @@ function lifecycleReport() {
         <li>${lcBadge('matureStable')} everything else that's profitable.</li>
       </ol>
       <button class="btn sm" data-lc-reset="thresholds">${icon('restore')}<span>Reset rules</span></button>
-    </section>
-    <section class="panel"><h2>Industry lenses</h2>
+    </section>` },
+    { id: 'lenses', label: 'Industry lenses', html: `<section class="panel"><h2>Industry lenses</h2>
       <p class="muted small chart-note">Different businesses are priced on different figures: an insurer isn't valued on P/E, nor a bank on EV/EBITDA. Each lens adds the figures that fit at every stage, and skips the ones that mislead. Press a figure to skip it or count it again.</p>
       <div class="lc-lenses">${LENS_KEYS.filter(k => held[k].length || k !== 'fund').map(k => {
         const lens = SECTOR_LENSES[k];
@@ -4154,7 +4190,71 @@ function lifecycleReport() {
         </article>`;
       }).join('')}</div>
       <button class="btn sm" data-lc-reset="skips">${icon('restore')}<span>Reset lenses</span></button>
-    </section>`;
+    </section>` }])}`;
+}
+
+/* ---------- life cycle ranks ---------- */
+
+// Your stocks ranked by stage score within their industry, a tab a sector.
+function lcRankReport() {
+  const filters = '';
+  const settings = lcSettings();
+  const all = fundamentalStocks().map(l => ({ ...l, lc: lifecycleScore(l, settings, lcRanges()) })).filter(l => l.lc);
+  if (!all.length) return `${filters}<div class="empty">${icon('chart')}<p>No Indian stocks with a life cycle stage yet.</p></div>`;
+  const NONE = 'Unclassified';
+  const sectorOf = l => l.sector || NONE;
+  const industryOf = l => l.industry || NONE;
+  const avg = list => {
+    const s = list.map(l => l.lc.score).filter(v => v != null);
+    return s.length ? Math.round(s.reduce((a, b) => a + b, 0) / s.length) : null;
+  };
+  // Highest score first; equal scores share a rank, the next one skipping: 1, 1, 3.
+  const ranked = list => {
+    const sorted = [...list].sort((a, b) => (b.lc.score ?? -1) - (a.lc.score ?? -1));
+    return sorted.map(l => ({ l, rank: l.lc.score == null ? null : sorted.filter(x => (x.lc.score ?? -1) > l.lc.score).length + 1 }));
+  };
+  const cols = 4 + FACTOR_KEYS.length;
+  const row = ({ l, rank }) => `<tr>
+      <td class="num lc-rank">${rank ? `#${rank}` : '–'}</td>
+      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a></th>
+      <td>${lcBadge(l.lc.stage, l.lc.why)}</td>
+      ${l.lc.factors.map(f => `<td class="num lc-f ${f.weight ? lcTone(f.score) : 'lc-off'}" title="${A.esc(`${FACTORS[f.key].label}, weight ${f.weight}: ${lcFactorTitle(f)}`)}">${f.score ?? '–'}</td>`).join('')}
+      <td class="num"><span class="lc-score ${lcTone(l.lc.score)}">${l.lc.score ?? '–'}<small>${l.lc.label ?? ''}</small></span></td>
+    </tr>`;
+  // An index to rank within, All by default, then a sector.
+  syncMembers();
+  const indexes = orderBands('index', new Set(all.map(l => bandOf('index', l))));
+  const savedIndex = A.ls.get('pfLcRankIndex', 'all');
+  const index = indexes.includes(savedIndex) ? savedIndex : 'all';
+  const pool = index === 'all' ? all : all.filter(l => bandOf('index', l) === index);
+  const sectors = [...new Set(pool.map(sectorOf))].sort((a, b) => (a === NONE) - (b === NONE) || a.localeCompare(b));
+  const sections = sectors.map(sector => {
+    const here = pool.filter(l => sectorOf(l) === sector);
+    // Industries with the best average score first.
+    const industries = [...new Set(here.map(industryOf))].map(name => ({ name, list: here.filter(l => industryOf(l) === name) }))
+      .sort((a, b) => (avg(b.list) ?? -1) - (avg(a.list) ?? -1) || a.name.localeCompare(b.name));
+    return {
+      id: sector, label: sector, count: here.length,
+      html: `<section class="panel"><h2>${A.esc(sector)} <span class="muted">· ${A.plural(here.length, 'stock')} · average ${avg(here) ?? '–'}</span></h2>
+        <div class="holdings-wrap"><table class="holdings rt-table lc-table lc-ranks">
+          <thead><tr><th class="num">Rank</th><th>Ticker</th><th>Stage</th>${FACTOR_KEYS.map(f => `<th class="num">${FACTORS[f].label}</th>`).join('')}<th class="num">Stage score</th></tr></thead>
+          <tbody>${industries.map(g => `<tr class="rt-group rt-depth-0"><th colspan="${cols}">${A.esc(g.name)} <span class="muted">· ${g.list.length} · average ${avg(g.list) ?? '–'}</span></th></tr>${ranked(g.list).map(row).join('')}`).join('')}</tbody>
+        </table></div></section>`,
+    };
+  });
+  return `${filters}
+    <div class="period"><div class="status" id="pf-status">${statusLine()}</div><button class="btn sm" data-act="pf-refresh">${icon('restore')}<span>Refresh</span></button></div>
+    <p class="muted small chart-note">Each stock is ranked against the others you hold in its industry, within the index you pick, by its life cycle stage score, which weighs its figures by its stage and its industry's lens; set the weights on the Life cycle tab. Industries are in order of their average score. Stocks in different stages are scored on different figures, so a rank says how well each does at what matters for it. Not advice.</p>
+    ${(() => {
+      // Too many sectors for tabs: one dropdown, kept between visits.
+      const saved = A.ls.get('pfLcRankSector', sections[0].id);
+      const pick = sections.find(s => s.id === saved) ?? sections[0];
+      return `<div class="pf-sort rt-group-row"><label for="lc-rank-index">Index</label>
+        <select class="select" id="lc-rank-index"><option value="all">All (${all.length})</option>${indexes.map(n => `<option value="${A.esc(n)}"${n === index ? ' selected' : ''}>${A.esc(n)} (${all.filter(l => bandOf('index', l) === n).length})</option>`).join('')}</select></div>
+        <div class="pf-sort rt-group-row"><label for="lc-rank-sector">Sector</label>
+        <select class="select" id="lc-rank-sector">${sections.map(s => `<option value="${A.esc(s.id)}"${s === pick ? ' selected' : ''}>${A.esc(s.label)} (${s.count})</option>`).join('')}</select></div>
+        ${pick.html}`;
+    })()}`;
 }
 
 // The life-cycle panel on a stock's Fundamentals tab.
@@ -4398,7 +4498,7 @@ function reportsView(r) {
   const tabs = page.tabs ?? REPORTS;
   const tab = tabs[r.tab] ? r.tab : page.first;
   const goals = tab === 'goals' ? goalsPage() : null;
-  const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : tab === 'lifecycle' ? lifecycleReport() : dividendReport();
+  const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : tab === 'lifecycle' ? lifecycleReport() : tab === 'lcrank' ? lcRankReport() : dividendReport();
   A.view.innerHTML = `
     ${hero(page.title, tabs[tab], HOME)}
     ${Object.keys(tabs).length > 1 ? `<div class="seg tabs" role="group" aria-label="${page.title}">
@@ -4434,10 +4534,19 @@ function reportsView(r) {
   A.$('#r-rate-clear')?.addEventListener('click', () => inPlace(() => Object.keys(rateFilter).forEach(k => delete rateFilter[k])));
   A.$('#r-hide-returns')?.addEventListener('change', e => inPlace(() => A.ls.set('pfRateHideReturns', e.target.checked)));
   A.$('#r-rate-group')?.addEventListener('change', e => inPlace(() => A.ls.set('pfRateGroup', e.target.value)));
-  A.$('#r-rate-index')?.addEventListener('click', () => inPlace(() => A.ls.set('pfRateIndex', !rateIndex())));
+  A.$('#r-rate-index')?.addEventListener('change', e => inPlace(() => A.ls.set('pfRateIndexPick', e.target.value)));
+  A.$('#r-rate-sector')?.addEventListener('change', e => inPlace(() => A.ls.set('pfRateSector', e.target.value)));
   // Life cycle: a stage to show, and the settings, each saved as it changes.
   A.$('#lc-index')?.addEventListener('click', () => inPlace(() => A.ls.set('pfLcIndex', !lcIndex())));
-  A.view.querySelectorAll('[data-lc-stage]').forEach(b => b.addEventListener('click', () => inPlace(() => { lcStage = b.dataset.lcStage && lcStage !== b.dataset.lcStage ? b.dataset.lcStage : null; })));
+  A.view.querySelectorAll('[data-index-tab]').forEach(b => b.addEventListener('click', () => inPlace(() => A.ls.set(b.dataset.key, b.dataset.indexTab))));
+  A.$('#lc-rank-index')?.addEventListener('change', e => inPlace(() => A.ls.set('pfLcRankIndex', e.target.value)));
+  A.$('#lc-rank-sector')?.addEventListener('change', e => inPlace(() => A.ls.set('pfLcRankSector', e.target.value)));
+  A.view.querySelectorAll('[data-section-tab]').forEach(b => b.addEventListener('click', () => inPlace(() => A.ls.set(b.dataset.key, b.dataset.sectionTab))));
+  // Pressing a stage card shows its stocks, on the Stocks tab.
+  A.view.querySelectorAll('[data-lc-stage]').forEach(b => b.addEventListener('click', () => inPlace(() => {
+    lcStage = b.dataset.lcStage && lcStage !== b.dataset.lcStage ? b.dataset.lcStage : null;
+    if (lcStage) A.ls.set('pfLcTab', 'stocks');
+  })));
   const lcChange = edit => inPlace(() => { const saved = A.ls.get('pfLifecycle', {}); edit(saved); lcSave(saved); });
   A.view.querySelectorAll('[data-lc-weight]').forEach(i => i.addEventListener('change', () => lcChange(saved => {
     const [stage, factor] = i.dataset.lcWeight.split('.');
