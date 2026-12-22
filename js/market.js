@@ -203,7 +203,37 @@ export const MARKET_TICKERS = [
   { id: 'nasdaq100', name: 'Nasdaq 100', market: 'us', tv: ['america', 'NASDAQ:NDX'] },
   { id: 'btcinr', name: 'BTC/INR', market: 'crypto', coin: 'bitcoin', yahooAll: ['BTC', 'crypto'] },
   { id: 'ethinr', name: 'ETH/INR', market: 'crypto', coin: 'ethereum', yahooAll: ['ETH', 'crypto'] },
+  { id: 'goldinr', name: 'Gold futures, MCX, ₹ per 10 g', short: 'Gold Fut (10g)', market: 'gold', tv: ['futures', 'MCX:GOLD1!'] },
 ];
+
+// When each stock exchange trades, in minutes of its own day. Crypto never closes and
+// gold futures keep their own long hours, so neither has an entry.
+export const STOCK_HOURS = {
+  in: { exchange: 'NSE', zone: 'Asia/Kolkata', label: 'IST', open: 9 * 60 + 15, close: 15 * 60 + 30 },
+  us: { exchange: 'NYSE and Nasdaq', zone: 'America/New_York', label: 'New York time', open: 9 * 60 + 30, close: 16 * 60 },
+};
+// Quotes run up to 15 minutes late, so what they say of the session counts only
+// once the exchange should have been open longer than that.
+const SESSION_LAG = 20;
+
+const zoneClock = (zone, at) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(at).map(x => [x.type, x.value]));
+  return { weekend: p.weekday === 'Sat' || p.weekday === 'Sun', minutes: Number(p.hour) * 60 + Number(p.minute) };
+};
+
+// Whether a market's stock exchange is open, by the clock where it is, daylight saving
+// included. `session` and `quotedAt` are the source's last word on it: closed during
+// normal hours means a holiday or an early close. `since` is when today's quotes first
+// count, for a caller to know its own are too old to tell. Null for other markets.
+export function marketStatus(market, { session, quotedAt = 0 } = {}, at = Date.now()) {
+  const h = STOCK_HOURS[market];
+  if (!h) return null;
+  const { weekend, minutes } = zoneClock(h.zone, at);
+  const inHours = !weekend && minutes >= h.open && minutes < h.close;
+  const since = inHours && minutes >= h.open + SESSION_LAG ? at - (minutes - h.open - SESSION_LAG) * 60000 - at % 60000 : null;
+  const special = since != null && quotedAt >= since && !!session && session !== 'market';
+  return { exchange: h.exchange, label: h.label, opens: h.open, closes: h.close, minutes, open: inHours && !special, special, since };
+}
 
 const PERF_COLUMNS = ['Perf.W', 'Perf.1M', 'Perf.6M', 'Perf.YTD', 'Perf.Y'];
 const pctFromStarts = (price, starts) => Object.fromEntries(Object.entries(starts).map(([k, v]) => [k, (price / v - 1) * 100]));
@@ -221,14 +251,14 @@ export async function marketTickers({ coinLong = true } = {}) {
     jobs.push((async () => {
       const res = await web(`https://scanner.tradingview.com/${market}/scan`, {
         method: 'POST', signal: timed(),
-        body: JSON.stringify({ symbols: { tickers: list.map(t => t.tv[1]) }, columns: ['close', 'change', 'change_abs', ...PERF_COLUMNS, 'Perf.All'] }),
+        body: JSON.stringify({ symbols: { tickers: list.map(t => t.tv[1]) }, columns: ['close', 'change', 'change_abs', ...PERF_COLUMNS, 'Perf.All', 'current_session'] }),
       });
       if (!res.ok) throw new Error(`Price service answered ${res.status}`);
       for (const { s, d } of (await res.json()).data ?? []) {
         const t = list.find(x => x.tv[1] === s);
         if (!t || d[0] == null) continue;
         const perf = Object.fromEntries([...PERIODS, 'all'].map((k, i) => [k, d[3 + i]]).filter(([, v]) => Number.isFinite(v)));
-        out.set(t.id, { price: d[0], changePct: d[1], change: d[2], perf });
+        out.set(t.id, { price: d[0], changePct: d[1], change: d[2], perf, session: d[9] ?? null });
       }
     })());
   }

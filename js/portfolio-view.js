@@ -5,7 +5,7 @@ import { shortAmounts, shortMoney } from './format.js';
 import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
 import { parseBrokerFile } from './portfolio-import.js';
 import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, MARGIN_RATES, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
-import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, marketTickers, BENCHMARKS, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
+import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, marketTickers, marketStatus, BENCHMARKS, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
 import { mergeMonths, applyPublicFiles, publicSummary, loadRepoFiles } from './public-data.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
 import { createMilestones } from './milestones.js';
@@ -604,19 +604,26 @@ async function refreshQuotes() {
   return changed.length;
 }
 
-/* ---------- market strip: benchmark indices and coins ---------- */
+/* ---------- market strip: benchmark indices, coins and gold ---------- */
 
 // Kept with the rest of the public data, and fetched at most once an hour.
 const tickerKey = id => `IX:live:${id}`;
 const TICKERS_MAX_AGE = 60 * 60 * 1000;
 let tickersLoading = false;
 let tickersTimer = null;
+let statusTimer = null;
 
 async function refreshTickers() {
   // While a page with the strip stays open, it checks back every few minutes for the next hour's data.
   tickersTimer ??= setInterval(() => { if (document.visibilityState === 'visible' && A.$('.pf-tickers')) refreshTickers(); }, 5 * 60 * 1000);
+  statusTimer ??= setInterval(showMarketStatus, 30 * 1000);
   const t = Date.now();
-  if (tickersLoading || t - A.ls.get('pfTickersAt', 0) < TICKERS_MAX_AGE) return;
+  const last = A.ls.get('pfTickersAt', 0);
+  const ids = MARKET_TICKERS.map(x => x.id).join();
+  // Sooner than the hour when the strip has gained a ticker, or when an exchange has
+  // opened since, as only fresh quotes tell a holiday.
+  const opened = ['in', 'us'].some(m => last < (exchangeStatus(m)?.since ?? 0));
+  if (tickersLoading || (t - last < TICKERS_MAX_AGE && A.ls.get('pfTickersIds', '') === ids && !opened)) return;
   tickersLoading = true;
   try {
     // The coins' 6M and YTD need a call each that the free service limits, so they're kept a day.
@@ -633,7 +640,8 @@ async function refreshTickers() {
     });
     await db.putMany('market', changed);
     A.ls.set('pfTickersAt', t);
-    logImport({ category: 'public', source: 'Markets strip', what: 'Index and coin levels', points: changed.length, detail: changed.map(m => m.name).join(', '), dataTo: isoDay(t) });
+    A.ls.set('pfTickersIds', ids);
+    logImport({ category: 'public', source: 'Markets strip', what: 'Index, coin and gold levels', points: changed.length, detail: changed.map(m => m.name).join(', '), dataTo: isoDay(t) });
     fillAllStarts();
     if (A.$('.pf-tickers')) redraw();
   } catch {
@@ -681,6 +689,34 @@ const MARKET_MARK = {
   crypto: '<svg class="pf-flag pf-coin" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5.6" fill="#F7931A"/><text x="6" y="8.6" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" font-family="system-ui,sans-serif">₿</text></svg>',
 };
 
+// Gold sits only in the strip: no broker or holding belongs to it.
+const TICKER_GROUPS = [...MARKET_GROUPS, { id: 'gold', label: 'Gold' }];
+const GOLD_MARK = '<svg class="pf-flag pf-bar" viewBox="0 0 18 12" aria-hidden="true"><path d="M4.5 1.5h9L17 10.5H1z" fill="#E3B341"/><path d="M4.5 1.5h9l1.2 3H3.3z" fill="#F6D77A"/></svg>';
+
+// Whether a market's exchange is open, from the clock there and the last quotes.
+function exchangeStatus(market) {
+  const quote = MARKET_TICKERS.filter(x => x.market === market && x.tv).map(x => A.S.market.find(m => m.symbol === tickerKey(x.id))).filter(m => m?.session).sort((a, b) => b.quotedAt - a.quotedAt)[0];
+  return marketStatus(market, quote);
+}
+const clockText = min => `${Math.floor(min / 60) % 12 || 12}:${String(min % 60).padStart(2, '0')} ${min < 720 ? 'AM' : 'PM'}`;
+const statusText = s => `${s.exchange} ${s.open ? 'open' : s.special ? 'closed for a holiday or an early close' : 'closed'} · ${clockText(s.minutes)} there now · trades Mon–Fri, ${clockText(s.opens)} to ${clockText(s.closes)} ${s.label}`;
+// A green dot while open, a moon while closed, so it reads without colour too.
+const statusMark = s => `<svg class="pf-mk-status ${s.open ? 'is-open' : 'is-closed'}" viewBox="0 0 12 12" role="img" aria-label="${s.open ? 'Market open' : 'Market closed'}">${s.open ? '<circle cx="6" cy="6" r="4"/>' : '<path d="M10.3 7.6A4.8 4.8 0 0 1 4.4 1.7a4.8 4.8 0 1 0 5.9 5.9z"/>'}</svg>`;
+
+// Keeps the marks right as exchanges open and close, without redrawing the strip,
+// which would start the marquee over.
+function showMarketStatus() {
+  if (document.visibilityState !== 'visible') return;
+  for (const market of ['in', 'us']) {
+    const s = exchangeStatus(market);
+    document.querySelectorAll(`.pf-ticker.pf-mk-${market}`).forEach(el => {
+      const mark = el.querySelector('.pf-mk-status');
+      if (mark && mark.classList.contains('is-open') !== s.open) mark.outerHTML = statusMark(s);
+      el.title = `${el.dataset.title} · ${statusText(s)}`;
+    });
+  }
+}
+
 function tickerStrip(markets) {
   const k = changePeriod();
   const list = MARKET_TICKERS.filter(x => !markets || markets.includes(x.market));
@@ -690,13 +726,14 @@ function tickerStrip(markets) {
   const card = x => {
     const m = A.S.market.find(r => r.symbol === tickerKey(x.id));
     const p = !m ? null : k === '1d' ? m.changePct : k === 'all' && m.perf?.all == null && m.allStart > 0 && m.price ? (m.price / m.allStart - 1) * 100 : m.perf?.[k];
-    const value = m?.price == null ? '–' : x.market === 'crypto' ? `₹${rupees.format(m.price)}` : level.format(m.price);
-    const where = MARKET_GROUPS.find(g => g.id === x.market)?.label ?? '';
-    return `<div class="pf-ticker pf-mk-${x.market}" title="${A.esc(x.name)} · ${where}"><span class="pf-ticker-name">${MARKET_MARK[x.market] ?? ''}<span>${A.esc(x.short ?? x.name)}</span></span><span class="pf-ticker-value">${value}</span>
+    const value = m?.price == null ? '–' : x.market === 'crypto' || x.market === 'gold' ? `₹${rupees.format(m.price)}` : level.format(m.price);
+    const title = A.esc(`${x.name} · ${TICKER_GROUPS.find(g => g.id === x.market)?.label ?? ''}`);
+    const s = exchangeStatus(x.market);
+    return `<div class="pf-ticker pf-mk-${x.market}" data-title="${title}" title="${title}${s ? ` · ${statusText(s)}` : ''}"><span class="pf-ticker-name">${x.market === 'gold' ? GOLD_MARK : MARKET_MARK[x.market] ?? ''}<span>${A.esc(x.short ?? x.name)}</span>${s ? statusMark(s) : ''}</span><span class="pf-ticker-value">${value}</span>
       <span class="pf-ticker-change ${tone(p)}">${p == null ? (m ? `No ${PERIOD_LABELS[k]} yet` : 'Not loaded') : bigPct(p)}</span></div>`;
   };
   // Each market in its own row, under its name when more than one shows.
-  const groups = MARKET_GROUPS.map(g => ({ ...g, items: list.filter(x => x.market === g.id) })).filter(g => g.items.length);
+  const groups = TICKER_GROUPS.map(g => ({ ...g, items: list.filter(x => x.market === g.id) })).filter(g => g.items.length);
   // Each row rolls as a marquee: the cards twice over, so the loop is seamless,
   // the copy hidden from screen readers. It pauses under the pointer or focus,
   // and stands still when you ask for reduced motion.
@@ -711,7 +748,7 @@ function tickerStrip(markets) {
     return `<div class="pf-ticker-row pf-marquee" style="--mq-time:${items.length * times * 9}s"><div class="pf-marquee-track">
       <div class="pf-marquee-set">${set}</div><div class="pf-marquee-set" aria-hidden="true">${extra.repeat(times)}</div></div></div>`;
   };
-  // All markets roll together in one marquee, India first, then US, then crypto.
+  // All markets roll together in one marquee, India first, then US, crypto and gold.
   // Only rolls when it shows more than one market; a broker's own market stays still.
   const rows = groups.length > 1 ? marquee(groups.flatMap(g => g.items)) : `<div class="pf-ticker-row">${groups[0].items.map(card).join('')}</div>`;
   const at = A.ls.get('pfTickersAt', 0);
