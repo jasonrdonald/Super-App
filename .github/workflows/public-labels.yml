@@ -1,0 +1,59 @@
+# Refreshes the F&O and surveillance lists in data/public/labels each trading evening,
+# then redeploys the site. The lists cover the whole market. If the exchange can't be
+# reached, the job fails and the last lists stay.
+name: Update F&O and surveillance lists
+
+on:
+  schedule:
+    # Weekdays at 15:30 UTC (21:00 in India), after the day's file is out.
+    - cron: '30 15 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: public-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Download the lists
+        run: node scripts/update-public-data.mjs labels
+
+      # Optional: a repository secret named PERSONAL_DATA_PATTERN holding an
+      # extended regex of your own identifiers. The job fails if any file matches.
+      - name: Check for personal data
+        env:
+          PATTERN: ${{ secrets.PERSONAL_DATA_PATTERN }}
+        run: |
+          if [ -n "$PATTERN" ] && grep -rIqiE "$PATTERN" data/public; then
+            echo "A public data file matches the personal data pattern; nothing was committed."
+            exit 1
+          fi
+
+      - name: Commit and redeploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add data/public
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update F&O and surveillance lists $(date -u +%Y-%m-%d)"
+          git push
+          # A push made by this job doesn't start other workflows, so ask for the deploy.
+          gh workflow run jekyll-gh-pages.yml --ref "${{ github.ref_name }}"

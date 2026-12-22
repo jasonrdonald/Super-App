@@ -1461,3 +1461,20 @@ details.pf-group:not([open]) { margin-bottom: 8px; }
 .lc-ranks td.lc-rank { color: var(--muted); font-weight: 600; width: 1%; }
 .lc-ranks thead th { max-width: none; }
 .lc-table thead th { padding: 6px 10px; }
+
+/* F&O and surveillance chips after a ticker. */
+.sl-chip { display: inline-block; padding: 0 6px; border-radius: 5px; font-size: .66rem; font-weight: 700; line-height: 1.5; white-space: nowrap; vertical-align: 1px; cursor: help; border: 1px solid color-mix(in srgb, var(--sl) 45%, transparent); color: color-mix(in srgb, var(--sl) 78%, var(--text)); background: color-mix(in srgb, var(--sl) 13%, transparent); }
+.sl-fno { --sl: #4a7fd0; }
+.sl-high { --sl: #d6453d; }
+.sl-mid { --sl: #d08a1d; }
+.pf-stock-strip .sl-chip { padding: 2px 8px; font-size: .74rem; }
+/* Chips wrap under the ticker rather than being cut off. */
+.holdings.pf-basic th[scope="row"] { white-space: normal; }
+/* The buckets a category's ticker is in. */
+.yb-table td.yb-in { white-space: normal; min-width: 160px; max-width: 280px; }
+/* The asset categories a bucket holds. */
+.yb-table td.yb-cats, .yb-buckets td.yb-cats { white-space: normal; min-width: 96px; max-width: 190px; }
+.yb-cat { --yc: #6b7280; display: inline-block; margin: 1px 3px 1px 0; padding: 0 7px; border-radius: 999px; font-size: .7rem; font-weight: 600; line-height: 1.6; white-space: nowrap; color: color-mix(in srgb, var(--yc) 72%, var(--text)); background: color-mix(in srgb, var(--yc) 16%, transparent); }
+.yb-cat-on { box-shadow: 0 0 0 1px var(--yc); }
+.yb-cat-stocks { --yc: #e07f76; } .yb-cat-us { --yc: #4a7fd0; } .yb-cat-crypto { --yc: #d9971f; } .yb-cat-commodities { --yc: #a8743a; }
+.yb-cat-etf { --yc: #7b62d6; } .yb-cat-mf { --yc: #1f9e75; } .yb-cat-debt { --yc: #6b7f95; }

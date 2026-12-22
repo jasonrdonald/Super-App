@@ -3,6 +3,7 @@
 // hold. Yahoo never applies splits, bonuses, mergers or renames, so the screen says
 // what Yahoo should show and which trades are missing from it.
 
+import { labelChips } from './stock-labels.js';
 import { icon } from './icons.js';
 import * as db from './db.js';
 import { CONFIG } from './config.js';
@@ -19,6 +20,22 @@ const STATUS = {
   ok: ['Matches', 'up'], closed: ['Closed', 'muted'], split: ['Apply split', 'warn'], diff: ['Qty differs', 'warn'],
   sold: ['Sold at broker', 'warn'], missing: ['Not in Yahoo', 'warn'], nobroker: ['Not at brokers', 'muted'], moved: ['Renamed', 'warn'],
 };
+
+// What a ticker is, for the page's categories. US ETFs sit with the other ETFs.
+const CATEGORIES = { stocks: 'Stocks', us: 'Stocks (US)', crypto: 'Crypto', commodities: 'Commodities', etf: 'ETF', mf: 'MF', debt: 'Debt' };
+const GROUP_CATEGORY = { ETFs: 'etf', Commodities: 'commodities', Debt: 'debt', 'Mutual funds': 'mf', Crypto: 'crypto' };
+// Portfolio's own asset type where a broker has traded it, else what its market and
+// ticker say, as for one sold before your broker files start.
+function categoryOf(market, symbol, group) {
+  if (market === 'CR') return 'crypto';
+  if (GROUP_CATEGORY[group]) return GROUP_CATEGORY[group];
+  if (market === 'US') return 'us';
+  if (market === 'MF') return 'mf';
+  if (group) return 'stocks';
+  if (/^(GOLD|SILVER)(BEES|ETF|CASE|IETF|\d)|^(HDFC|AXIS|SBI|KOTAK)(GOLD|SILVER)/.test(symbol)) return 'commodities';
+  if (/^(LIQUID|GILT|EBBETF|BBETF)/.test(symbol)) return 'debt';
+  return /(BEES|ETF|CASE)$|^NIFTY|NIFTY$|^MON\d/.test(symbol) ? 'etf' : 'stocks';
+}
 
 export function bucketsView(r, kit) {
   const { A } = kit;
@@ -45,7 +62,9 @@ export function bucketsView(r, kit) {
   const tab = r.tab ?? '';
   // A ticker's record-by-record check, from a bucket or, with no bucket, the reconciliation.
   const recordPath = (b, rec) => `${HOME}/~t/${encodeURIComponent(b?.id ?? '~')}/${encodeURIComponent(rec.key)}`;
-  const symLink = (b, rec, text) => (rec ? `<a class="yb-sym yb-sym-link" href="${recordPath(b, rec)}" title="Check its records against your brokers">${A.esc(text)}</a>` : `<span class="yb-sym">${A.esc(text)}</span>`);
+  // F&O and surveillance chips, for Indian stocks only.
+  const chips = (rec, symbol) => (rec?.market === 'IN' ? labelChips(symbol) : '');
+  const symLink = (b, rec, text) => (rec ? `<a class="yb-sym yb-sym-link" href="${recordPath(b, rec)}" title="Check its records against your brokers">${A.esc(text)}</a>${chips(rec, rec.symbol ?? text)}` : `<span class="yb-sym">${A.esc(text)}</span>`);
 
   const loadButtons = `<label class="btn sm primary">${icon('upload')}<span>Load folder</span><input id="yb-folder" type="file" webkitdirectory multiple hidden></label>
     <label class="btn sm">${icon('file')}<span>Load CSVs</span><input id="yb-files" type="file" multiple accept=".csv,text/csv" hidden></label>`;
@@ -140,6 +159,9 @@ export function bucketsView(r, kit) {
         A.ls.set(`ybTab:${t.dataset.ybGroup}`, t.dataset.ybTab);
       });
     }
+    for (const s of A.view.querySelectorAll('.yb-cat-pick')) {
+      s.addEventListener('change', () => { A.ls.set('ybCategory', s.value); A.refresh(); });
+    }
     for (const id of ['#yb-folder', '#yb-files']) {
       A.view.querySelector(id)?.addEventListener('change', e => {
         const files = [...e.target.files].filter(f => /\.csv$/i.test(f.name));
@@ -202,24 +224,74 @@ export function bucketsView(r, kit) {
     .sort((a, b) => last(a.broker) - last(b.broker) || b.value - a.value);
   const brokerPath = name => `${HOME}/~broker/${encodeURIComponent(name)}`;
   const issuesIn = b => holdingsOf.get(b.id).filter(h => h.rec && !h.left && !['ok', 'closed'].includes(h.rec.status) && Math.abs(h.qty) > EPS);
-  const curOfBucket = b => (holdingsOf.get(b.id).length && holdingsOf.get(b.id).every(h => h.rec?.market === 'US') ? 'USD' : 'INR');
-  const totals = b => {
-    const cur = curOfBucket(b);
-    const open = holdingsOf.get(b.id).filter(h => h.qty > EPS);
+  const groupByKey = new Map(sources.flatMap(s => s.lines.map(l => [`${s.market}:${l.symbol}`, l.group])));
+  const marketOf = h => h.key.slice(0, h.key.indexOf(':'));
+  const catOf = h => categoryOf(marketOf(h), h.key.slice(marketOf(h).length + 1), groupByKey.get(h.key));
+  // A bucket's figures, for one category of its holdings when `cat` is given.
+  const totals = (b, cat) => {
+    const mine = holdingsOf.get(b.id).filter(h => !cat || catOf(h) === cat);
+    const cur = mine.length && mine.every(h => h.rec?.market === 'US') ? 'USD' : 'INR';
+    const open = mine.filter(h => h.qty > EPS);
     const sum = k => open.reduce((n, h) => n + (h[k] ?? 0), 0);
     const priced = open.filter(h => h.value != null);
     const cost = priced.reduce((n, h) => n + h.cost, 0);
     return { cur, count: open.length, cost: sum('cost'), shown: sum('shown'), value: sum('value'), gain: priced.length ? sum('value') - cost : null, gainPct: cost > 0 ? (sum('value') - cost) / cost * 100 : null };
   };
 
+  /* ---------- by asset category ---------- */
+  const categoryPath = id => `${HOME}/~cat/${id}`;
+  // Each category's open holdings, one row a ticker across every bucket, in the
+  // ticker's own currency; the totals are in rupees, US at today's rate.
+  const categories = () => {
+    const out = new Map(Object.keys(CATEGORIES).map(id => [id, new Map()]));
+    for (const b of buckets) for (const h of holdingsOf.get(b.id)) {
+      if (h.qty <= EPS) continue;
+      const market = marketOf(h), symbol = h.key.slice(market.length + 1);
+      const list = out.get(catOf(h));
+      const row = list.get(h.key) ?? { key: h.key, symbol: h.rec?.symbol ?? symbol, rec: h.rec, cur: market === 'US' ? 'USD' : 'INR', price: h.price, qty: 0, adj: 0, cost: 0, value: null, gain: null, pricedCost: 0, buckets: [] };
+      row.qty += h.qty; row.adj += h.adj; row.cost += h.cost;
+      if (h.value != null) { row.value = (row.value ?? 0) + h.value; row.gain = (row.gain ?? 0) + h.value - h.cost; row.pricedCost += h.cost; }
+      row.buckets.push(b);
+      list.set(h.key, row);
+    }
+    return [...out].map(([id, map]) => {
+      const rows = [...map.values()].sort((a, b) => (toInr(b.value, b.cur) ?? 0) - (toInr(a.value, a.cur) ?? 0));
+      const sum = k => rows.reduce((n, x) => n + (toInr(x[k], x.cur) ?? 0), 0);
+      const pricedCost = sum('pricedCost');
+      return { id, label: CATEGORIES[id], rows, buckets: new Set(rows.flatMap(x => x.buckets.map(b => b.id))), cost: sum('cost'), value: sum('value'), pricedCost,
+        gain: rows.some(x => x.gain != null) ? sum('gain') : null, unpriced: rows.filter(x => x.value == null).length };
+    });
+  };
+  const gainPct = x => (x.gain != null && x.pricedCost > 0 ? x.gain / x.pricedCost * 100 : null);
+
+  if (tab.startsWith('~cat/') && CATEGORIES[tab.slice(5)]) {
+    const c = categories().find(x => x.id === tab.slice(5));
+    A.view.innerHTML = `${kit.hero(c.label, `${A.plural(c.rows.length, 'ticker')} in ${A.plural(c.buckets.size, 'bucket')}`, HOME)}
+      <div class="scroll"><div class="pay-page pf-page">
+        <div class="stats four">
+          ${kit.stat('Value', money(c.value), c.unpriced ? `${A.plural(c.unpriced, 'ticker')} without a price left out` : c.rows.some(x => x.cur === 'USD') ? 'US at today\'s rate' : 'At the latest prices')}
+          ${kit.stat('Gain', money(c.gain), `${pct(gainPct(c))} on ${money(c.pricedCost)} cost in Yahoo`, tone(c.gain))}
+          ${kit.stat('Tickers', String(c.rows.length), 'Open in Yahoo')}
+          ${kit.stat('Buckets', String(c.buckets.size), 'With holdings here')}
+        </div>
+        ${c.rows.length ? `<section class="panel"><h2>${c.label}</h2><div class="holdings-wrap"><table class="holdings pf-summary yb-table">
+          <thead><tr><th>Ticker</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">Value</th><th class="num">Gain</th><th class="num">Gain %</th><th>Buckets</th></tr></thead>
+          <tbody>${c.rows.map(x => `<tr><th scope="row">${symLink({ id: `~cat/${c.id}` }, x.rec, x.symbol)}${x.rec?.name ? `<span class="muted small yb-name">${A.esc(x.rec.name)}</span>` : ''}</th><td class="num">${qty(x.adj, x)}</td><td class="num">${price(x.cost / x.adj, x.cur)}</td><td class="num">${money(x.cost, x.cur)}</td><td class="num">${price(x.price, x.cur)}</td><td class="num">${money(x.value, x.cur)}</td><td class="num ${tone(x.gain)}">${money(x.gain, x.cur)}</td><td class="num ${tone(x.gain)}">${pct(gainPct(x))}</td><td class="yb-in">${x.buckets.map(b => `<a href="${bucketPath(b)}">${A.esc(b.name)}</a>`).join(', ')}</td></tr>`).join('')}</tbody>
+          ${foot([null, null, money(c.cost), null, money(c.value), `<td class="num ${tone(c.gain)}">${money(c.gain)}</td>`, `<td class="num ${tone(c.gain)}">${pct(gainPct(c))}</td>`, null])}
+        </table></div>${c.rows.some(x => x.cur === 'USD') ? '<p class="muted small chart-note">US tickers are in dollars; the total is in rupees at today\'s rate.</p>' : ''}</section>` : '<p class="muted">Nothing in your buckets is in this category.</p>'}
+      </div></div>`;
+    return bind();
+  }
+
   /* ---------- one ticker, record by record ---------- */
   // ~t/<bucket id or ~>/<ticker key>: the bucket it was opened from, for the way back
   // and to mark that bucket's rows; the check covers every bucket holding the ticker.
   if (tab.startsWith('~t/')) {
     const rest = tab.slice(3), cut = rest.lastIndexOf('/');
-    const from = buckets.find(b => b.id === rest.slice(0, cut)) ?? null;
+    const fromId = rest.slice(0, cut);
+    const from = buckets.find(b => b.id === fromId) ?? null;
     const rec = recon.find(x => x.key === rest.slice(cut + 1));
-    const up = from ? bucketPath(from) : `${HOME}/~recon`;
+    const up = from ? bucketPath(from) : fromId.startsWith('~cat/') ? `${HOME}/${fromId}` : `${HOME}/~recon`;
     if (!rec) {
       A.view.innerHTML = `${kit.hero('Ticker not found', 'It may have left your buckets', up)}<div class="scroll"><div class="empty">${icon('info')}<p>This ticker isn't in your buckets or at your brokers any more.</p></div></div>`;
       return bind();
@@ -399,7 +471,7 @@ export function bucketsView(r, kit) {
         ${tabbed('broker', parts.map(({ b, t, x }) => ({ id: b.id, label: b.name, count: x.holdings.length, html: `<section class="panel"><h2><a href="${bucketPath(b)}">${A.esc(b.name)}</a> <span class="muted small">${A.esc(b.folder)} · cost ${money(x.cost, t.cur)} · value ${money(x.value, t.cur)}</span></h2>
           <div class="holdings-wrap"><table class="holdings pf-summary yb-table">
             <thead><tr><th>Ticker</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Cost</th><th class="num">Price</th><th class="num">Value</th><th class="num">Gain</th></tr></thead>
-            <tbody>${x.holdings.map(h => `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th><td class="num">${qty(h.adj, h.rec ?? h)}</td><td class="num">${price(h.avg, t.cur)}</td><td class="num">${money(h.cost, t.cur)}</td><td class="num">${price(h.price, t.cur)}</td><td class="num">${money(h.value, t.cur)}</td><td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, t.cur)}</td></tr>`).join('')}</tbody>
+            <tbody>${x.holdings.map(h => `<tr><th scope="row"><span class="yb-sym">${A.esc(h.symbol)}</span>${chips(h.rec, h.rec?.symbol ?? h.symbol)}${h.rec?.name ? `<span class="muted small yb-name">${A.esc(h.rec.name)}</span>` : ''}</th><td class="num">${qty(h.adj, h.rec ?? h)}</td><td class="num">${price(h.avg, t.cur)}</td><td class="num">${money(h.cost, t.cur)}</td><td class="num">${price(h.price, t.cur)}</td><td class="num">${money(h.value, t.cur)}</td><td class="num ${tone(h.gain)}">${h.gain == null ? '–' : money(h.gain, t.cur)}</td></tr>`).join('')}</tbody>
             ${foot([null, null, money(x.cost, t.cur), null, money(x.value, t.cur), `<td class="num ${tone(x.value - x.cost)}">${money(x.value - x.cost, t.cur)}</td>`])}
           </table></div></section>` }))) || '<p class="muted">Nothing in your buckets is held here.</p>'}
       </div></div>`;
@@ -514,9 +586,29 @@ export function bucketsView(r, kit) {
     const gain = list.some(x => x.t.gain != null) ? s('gain') : null;
     const pricedCost = list.reduce((n, x) => n + (x.t.gain != null ? (toInr(x.t.value, x.t.cur) ?? 0) - (toInr(x.t.gain, x.t.cur) ?? 0) : 0), 0);
     const check = list.filter(x => modeOf(x.b) !== 'skip').reduce((n, x) => n + x.issues, 0);
-    return foot([String(list.reduce((n, x) => n + x.t.count, 0)), money(s('cost')), money(s('shown')), money(s('value')),
+    return foot([null, String(list.reduce((n, x) => n + x.t.count, 0)), money(s('cost')), money(s('shown')), money(s('value')),
       `<td class="num ${tone(gain)}">${money(gain)}</td>`, `<td class="num ${tone(gain)}">${pricedCost > 0 && gain != null ? pct(gain / pricedCost * 100) : '–'}</td>`, null,
       check ? `<td class="num"><span class="yb-badge yb-warn">${check}</span></td>` : null]);
+  };
+  // The categories each bucket holds now, and the one its folder's list is narrowed
+  // to: only the buckets holding it show, with the figures of those holdings alone.
+  const catsOf = new Map(buckets.map(b => { const has = new Set(holdingsOf.get(b.id).filter(h => h.qty > EPS).map(catOf)); return [b.id, Object.keys(CATEGORIES).filter(id => has.has(id))]; }));
+  const savedCat = A.ls.get('ybCategory', 'all');
+  const cat = CATEGORIES[savedCat] ? savedCat : null;
+  const catBadges = b => catsOf.get(b.id).map(id => `<span class="yb-cat yb-cat-${id}${id === cat ? ' yb-cat-on' : ''}">${CATEGORIES[id]}</span>`).join('') || '<span class="muted" title="Everything in it is sold">–</span>';
+  const folderPanel = f => {
+    const inFolder = all.filter(x => x.b.folder === f);
+    const list = !cat ? inFolder : inFolder.filter(x => catsOf.get(x.b.id).includes(cat)).map(x => ({ b: x.b, t: totals(x.b, cat), issues: issuesIn(x.b).filter(h => catOf(h) === cat).length }));
+    const heldAt = b => brokersOf.get(b.id).filter(x => !cat || x.holdings.some(h => catOf(h) === cat));
+    const count = id => inFolder.filter(x => catsOf.get(x.b.id).includes(id)).length;
+    return `<section class="panel"><h2>${A.esc(f || 'Portfolios')}${cat ? ` <span class="muted small">${CATEGORIES[cat]} · ${list.length} of ${inFolder.length}</span>` : ''}</h2>
+        <div class="pf-sort rt-group-row"><label>Category <select class="select yb-cat-pick"><option value="all">All (${inFolder.length})</option>${Object.entries(CATEGORIES).filter(([id]) => count(id) || id === cat).map(([id, label]) => `<option value="${id}"${id === cat ? ' selected' : ''}>${label} (${count(id)})</option>`).join('')}</select></label></div>
+        ${!list.length ? `<p class="muted">No portfolio here holds ${CATEGORIES[cat]} now.</p>` : `<div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
+          <thead><tr><th>Portfolio</th><th>Category</th><th class="num">Holdings</th><th class="num">Cost</th><th class="num">As Yahoo shows</th><th class="num">Corrected value</th><th class="num">Gain</th><th class="num">Gain %</th><th>Held at</th><th class="num">To check</th></tr></thead>
+          <tbody>${list.map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a>${ageBadge(b)}${modeBadge(b)}</th><td class="yb-cats">${catBadges(b)}</td><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
+            <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="yb-held-at">${heldAt(b).map(x => `<span class="yb-held${x.broker === NONE ? ' yb-held-none' : ''}">${A.esc(x.broker)}</span>`).join('')}</td><td class="num">${modeOf(b) === 'skip' ? '<span class="muted">–</span>' : issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
+          ${folderFoot(list)}
+        </table></div>${cat ? `<p class="muted small chart-note">Figures count only each portfolio's ${CATEGORIES[cat]} holdings.</p>` : ''}`}</section>`;
   };
   const brokerList = [...brokerTotals.values()].sort((a, b) => last(a.broker) - last(b.broker) || b.value - a.value);
   const brokerSum = brokerList.reduce((n, x) => n + x.value, 0);
@@ -526,6 +618,16 @@ export function bucketsView(r, kit) {
       <tbody>${brokerList.map(x => `<tr><th scope="row"><a href="${brokerPath(x.broker)}">${A.esc(x.broker)}</a></th><td class="num">${x.tickers.size}</td><td class="num">${x.buckets.size}</td><td class="num">${money(x.cost)}</td><td class="num">${money(x.value)}</td><td class="num ${tone(x.value - x.cost)}">${money(x.value - x.cost)}</td><td class="num">${brokerSum ? `${(x.value / brokerSum * 100).toFixed(1)}%` : '–'}</td></tr>`).join('')}</tbody>
       ${(() => { const cost = brokerList.reduce((n, x) => n + x.cost, 0); return foot([String(new Set(brokerList.flatMap(x => [...x.tickers])).size), String(new Set(brokerList.flatMap(x => [...x.buckets])).size), money(cost), money(brokerSum), `<td class="num ${tone(brokerSum - cost)}">${money(brokerSum - cost)}</td>`, brokerSum ? '100%' : null]); })()}
     </table></div><p class="muted small chart-note">Your buckets' transactions totalled broker by broker: each buy or sale goes to the broker whose trade it matches, and the rest to the broker still holding the shares. Open a broker to see its holdings bucket by bucket. US holdings are at today's rate.</p></section>` : '';
+  const catList = categories();
+  const catUsed = catList.filter(c => c.rows.length);
+  const catSum = k => catList.reduce((n, c) => n + (c[k] ?? 0), 0);
+  const catGain = catUsed.some(c => c.gain != null) ? catSum('gain') : null;
+  const catPanel = `<section class="panel"><h2>By category</h2>
+    <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
+      <thead><tr><th>Category</th><th class="num">Tickers</th><th class="num">Buckets</th><th class="num">Cost</th><th class="num">Value</th><th class="num">Gain</th><th class="num">Gain %</th><th class="num">Share</th></tr></thead>
+      <tbody>${catList.map(c => `<tr><th scope="row">${c.rows.length ? `<a href="${categoryPath(c.id)}">${c.label}</a>` : c.label}</th><td class="num">${c.rows.length}</td><td class="num">${c.buckets.size}</td><td class="num">${money(c.cost)}</td><td class="num">${money(c.value)}</td><td class="num ${tone(c.gain)}">${money(c.gain)}</td><td class="num ${tone(c.gain)}">${pct(gainPct(c))}</td><td class="num">${catSum('value') ? `${(c.value / catSum('value') * 100).toFixed(1)}%` : '–'}</td></tr>`).join('')}</tbody>
+      ${foot([String(catList.reduce((n, c) => n + c.rows.length, 0)), String(new Set(catList.flatMap(c => [...c.buckets])).size), money(catSum('cost')), money(catSum('value')), `<td class="num ${tone(catGain)}">${money(catGain)}</td>`, `<td class="num ${tone(catGain)}">${pct(catGain != null && catSum('pricedCost') > 0 ? catGain / catSum('pricedCost') * 100 : null)}</td>`, catSum('value') ? '100%' : null])}
+    </table></div><p class="muted small chart-note">Every open holding in your buckets by what it is, with the same rules as the rest of Portfolio. Gold and silver funds are under Commodities, bond and liquid funds under Debt, and US ETFs under ETF. Open a category to see its tickers and the buckets they're in. US holdings are at today's rate.</p></section>`;
   A.view.innerHTML = `${kit.hero('Yahoo buckets', `${A.plural(buckets.length, 'portfolio')} from Yahoo Finance`, '#/s/portfolio')}
     <div class="scroll"><div class="pay-page pf-page">
       <div class="btn-row">${loadButtons}<a class="btn sm" href="${HOME}/~recon">${icon('check')}<span>Reconciliation</span></a><a class="btn sm primary" href="${HOME}/~fix">${icon('edit')}<span>Fix Yahoo</span></a><button class="btn sm" data-act="pf-yb-clear">${icon('trash')}<span>Remove all</span></button></div>
@@ -538,13 +640,8 @@ export function bucketsView(r, kit) {
       </div>
       <div class="pf-period-row">${Object.entries(STATUS).filter(([k]) => !['ok', 'closed'].includes(k)).map(([k, [l, c]]) => { const n = recon.filter(x => x.status === k).length; return n ? `<a class="yb-badge yb-${c}" href="${HOME}/~recon">${l} ${n}</a>` : ''; }).join('')}</div>
       ${tabbed('home', [
-        ...folders.map(f => ({ id: `f:${f}`, label: f || 'Portfolios', count: all.filter(x => x.b.folder === f).length, html: `<section class="panel"><h2>${A.esc(f || 'Portfolios')}</h2>
-        <div class="holdings-wrap"><table class="holdings pf-summary yb-buckets">
-          <thead><tr><th>Portfolio</th><th class="num">Holdings</th><th class="num">Cost</th><th class="num">As Yahoo shows</th><th class="num">Corrected value</th><th class="num">Gain</th><th class="num">Gain %</th><th>Held at</th><th class="num">To check</th></tr></thead>
-          <tbody>${all.filter(x => x.b.folder === f).map(({ b, t, issues }) => `<tr><th scope="row"><a href="${bucketPath(b)}">${A.esc(b.name)}</a>${ageBadge(b)}${modeBadge(b)}</th><td class="num">${t.count}</td><td class="num">${money(t.cost, t.cur)}</td><td class="num">${money(t.shown, t.cur)}</td>
-            <td class="num">${money(t.value, t.cur)}</td><td class="num ${tone(t.gain)}">${money(t.gain, t.cur)}</td><td class="num ${tone(t.gainPct)}">${pct(t.gainPct)}</td><td class="yb-held-at">${brokersOf.get(b.id).map(x => `<span class="yb-held${x.broker === NONE ? ' yb-held-none' : ''}">${A.esc(x.broker)}</span>`).join('')}</td><td class="num">${modeOf(b) === 'skip' ? '<span class="muted">–</span>' : issues ? `<span class="yb-badge yb-warn">${issues}</span>` : `<span class="up">${icon('check')}</span>`}</td></tr>`).join('')}</tbody>
-          ${folderFoot(all.filter(x => x.b.folder === f))}
-        </table></div></section>` })),
+        ...folders.map(f => ({ id: `f:${f}`, label: f || 'Portfolios', count: all.filter(x => x.b.folder === f).length, html: folderPanel(f) })),
+        { id: 'categories', label: 'By category', count: catUsed.length, html: catPanel },
         ...(brokerPanel ? [{ id: 'brokers', label: 'By broker', count: brokerList.length, html: brokerPanel }] : []),
       ])}
       <p class="muted small chart-note">Each bucket is one Yahoo portfolio, named by its file, in the order Yahoo would list them. Cost and As Yahoo shows use Yahoo's own quantities, so they line up with its screen; Corrected value applies the splits and bonuses Yahoo leaves out. Prices are your Portfolio's, or Yahoo's from the file for tickers you no longer hold. US buckets are in dollars; totals are in rupees, US at today's rate. An icon by a bucket's name says how it is reconciled: Σ for total shares only, a crossed eye for not at all.</p>

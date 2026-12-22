@@ -1,6 +1,7 @@
 // Public market data as files: a folder for each market and a file for each
 // year. Nothing here is personal, though the tickers show what you've followed.
 
+import { LABELS_KIND, MEASURES } from './stock-labels.js';
 import { BACKUP_FILES, backupSources } from './disclosures.js';
 
 const PUBLIC_MARKETS = Object.fromEntries(BACKUP_FILES.map(f => [f.id, f.label]));
@@ -91,9 +92,18 @@ export function checkPublicFiles(files) {
   const markets = BACKUP_FILES.map(f => f.id).join('|');
   for (const { path, text } of files) {
     const bad = why => problems.push(`${path}: ${why}`);
-    if (!new RegExp(`^(manifest\\.json|(${markets})/\\d{4}\\.json|tickers/(${markets})\\.json)$`).test(path)) { bad('unexpected file name'); continue; }
+    if (!new RegExp(`^(manifest\\.json|(${markets})/\\d{4}\\.json|tickers/(${markets})\\.json|labels/india-stocks\\.json)$`).test(path)) { bad('unexpected file name'); continue; }
     let data;
     try { data = JSON.parse(text); } catch { bad('not JSON'); continue; }
+    if (path.startsWith('labels/')) {
+      const extra = Object.keys(data).filter(k => !['kind', 'market', 'asOf', 'fno', 'surveillance'].includes(k));
+      if (extra.length) bad(`unexpected fields ${extra.join(', ')}`);
+      if (data.kind !== LABELS_KIND || !/^\d{4}-\d{2}-\d{2}$/.test(data.asOf ?? '')) bad('not a labels file');
+      const flagged = Object.entries(data.surveillance ?? {});
+      if (!Array.isArray(data.fno) || [...data.fno, ...flagged.map(([s]) => s)].some(s => typeof s !== 'string' || !TICKER.test(s))) bad('a list holds something other than tickers');
+      if (flagged.some(([, codes]) => Object.entries(codes).some(([k, v]) => !MEASURES[k] || !Number.isInteger(v)))) bad('malformed surveillance measures');
+      continue;
+    }
     if (path.startsWith('tickers/')) {
       const extra = Object.keys(data).filter(k => !TICKER_FIELDS.includes(k));
       if (extra.length) bad(`unexpected fields ${extra.join(', ')}`);

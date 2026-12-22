@@ -2,6 +2,7 @@
 //
 //   node scripts/update-public-data.mjs weekly [--months 3]
 //   node scripts/update-public-data.mjs rebuild
+//   node scripts/update-public-data.mjs labels
 //
 // The copy has one file a market a year. Both modes work from the ticker lists in
 // data/public/tickers, one a market.
@@ -9,15 +10,18 @@
 // months again and rewrites just those files. Older years are left alone.
 // rebuild reads every file, downloads the full history of each listed ticker,
 // sorts the Indian stocks by the Nifty index that holds them, and rewrites the
-// copy. It runs monthly. Nothing is written unless every file passes the privacy
+// copy. It runs monthly.
+// labels writes the F&O and surveillance lists of the whole market, each trading day.
+// Nothing is written unless every file passes the privacy
 // check in public-data.js, and a file is left alone when only its time would change.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publicFiles, applyPublicFiles, checkPublicFiles, marketOf, TICKER_KIND, INDIA_GROUPS } from '../js/public-data.js';
+import { LABELS_KIND } from '../js/stock-labels.js';
 import { backupSources } from '../js/disclosures.js';
-import { monthlyPrices, stockEvents, monthEndValuations, indexMembers, BENCHMARKS } from '../js/market.js';
+import { monthlyPrices, stockEvents, monthEndValuations, indexMembers, stockLabels, BENCHMARKS } from '../js/market.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = path.join(ROOT, 'data', 'public');
@@ -289,15 +293,29 @@ async function rebuild() {
   const [manifestFile, ...files] = publicFiles([...records.values()], [...series.values()], now.toISOString());
   const manifest = JSON.parse(manifestFile.text);
   const keep = new Set([...files.map(f => f.path), 'manifest.json', ...tickerFiles(lists).map(f => f.path)]);
-  const stale = listFiles().filter(p => !keep.has(p));
+  const stale = listFiles().filter(p => !keep.has(p) && !p.startsWith('labels/'));
   for (const p of stale) fs.rmSync(full(p));
   if (stale.length) console.log(`Removed ${stale.length} files no longer produced.`);
   save([...files, ...tickerFiles(lists)], manifest, now, stale.length > 0);
 }
 
-const run = { weekly, rebuild }[mode];
+/* ---------- each trading day: F&O and surveillance lists ---------- */
+
+async function labels() {
+  const file = { path: 'labels/india-stocks.json', text: `{"kind":"${LABELS_KIND}","market":"india-stocks",${labelsBody(await stockLabels())}}` };
+  if (readText(file.path) === file.text) { console.log('Nothing changed.'); return; }
+  const problems = checkPublicFiles([file]);
+  if (problems.length) throw new Error(`Privacy check failed, so nothing was written:\n${problems.slice(0, 20).join('\n')}`);
+  fs.mkdirSync(path.dirname(full(file.path)), { recursive: true });
+  fs.writeFileSync(full(file.path), `${file.text}\n`);
+  console.log('Wrote the F&O and surveillance lists.');
+}
+// A line a stock, so each day's commit shows just what changed.
+const labelsBody = ({ asOf, fno, surveillance }) => `"asOf":"${asOf}",\n"fno":${JSON.stringify(fno)},\n"surveillance":{\n${Object.entries(surveillance).map(([s, codes]) => `${JSON.stringify(s)}:${JSON.stringify(codes)}`).join(',\n')}\n}`;
+
+const run = { weekly, rebuild, labels }[mode];
 if (!run) {
-  console.error('Usage: node scripts/update-public-data.mjs weekly [--months 3] | rebuild');
+  console.error('Usage: node scripts/update-public-data.mjs weekly [--months 3] | rebuild | labels');
   process.exit(2);
 }
 run().catch(e => {

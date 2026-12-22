@@ -7,6 +7,7 @@ import { parseBrokerFile } from './portfolio-import.js';
 import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, MARGIN_RATES, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
 import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, marketTickers, marketStatus, BENCHMARKS, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
 import { mergeMonths, applyPublicFiles, publicSummary, loadRepoFiles } from './public-data.js';
+import { LABELS_PATH, FNO_NAME, setLabels, labelChips, labelsAsOf, labelCounts, isFno } from './stock-labels.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
 import { createMilestones } from './milestones.js';
 import { reportHtml, printReport } from './portfolio-report.js';
@@ -405,6 +406,34 @@ function tradeSpan(owners, symbol, until = null, depth = 0) {
   dates = dates.sort();
   const from = Number(dates[0].slice(0, 4)), to = Number(dates.at(-1).slice(0, 4));
   return { from, to, first: dates[0], last: dates.at(-1), active: to >= new Date().getFullYear(), parents };
+}
+
+// F&O and surveillance chips after a ticker, for Indian stocks only, as a US ticker
+// or a coin can share a name with one.
+const stockChips = (account, symbol) => (account && account.kind === 'stock' && !isUsd(account) ? labelChips(symbol) : '');
+
+// The list behind the chips comes with the app and changes each trading day, so it's
+// checked every few hours and kept for use offline.
+const LABELS_MAX_AGE = 4 * 60 * 60 * 1000;
+let labelsLoading = false;
+let labelsCheckedAt = 0;
+async function refreshLabels() {
+  if (!labelsAsOf()) setLabels(A.ls.get('pfStockLabels', null));
+  if (labelsLoading || Date.now() - labelsCheckedAt < LABELS_MAX_AGE) return;
+  labelsLoading = true;
+  try {
+    const res = await fetch(LABELS_PATH, { cache: 'no-cache' });
+    if (!res.ok) return;
+    const fresh = await res.json();
+    labelsCheckedAt = Date.now();
+    if (fresh.asOf === labelsAsOf() || !setLabels(fresh)) return;
+    A.ls.set('pfStockLabels', fresh);
+    redraw();
+  } catch {
+    // Offline: the kept list stays, and the next visit tries again.
+  } finally {
+    labelsLoading = false;
+  }
 }
 
 function ageMarker(owners, symbol) {
@@ -1881,7 +1910,7 @@ function groupTable(account, rows) {
       const details = basic ? '' : owners.map(a => reviewDetails(a, r.symbol)).filter(Boolean).join(' · ');
       const locked = basic ? '' : owners.map(a => lockedLine(a, r.symbol)).filter(Boolean).join(' · ');
       return `<tr>
-      <th scope="row"><a href="${accountPath(owners[0].id)}/h/${encodeURIComponent(r.symbol)}">${A.esc(r.symbol)}</a>${ageMarker(owners, r.symbol)}${COLS[0].sub?.(r) ? `<small class="pf-row-name">${COLS[0].sub(r)}</small>` : ''}</th>
+      <th scope="row"><a href="${accountPath(owners[0].id)}/h/${encodeURIComponent(r.symbol)}">${A.esc(r.symbol)}</a>${stockChips(owners[0], r.symbol)}${ageMarker(owners, r.symbol)}${COLS[0].sub?.(r) ? `<small class="pf-row-name">${COLS[0].sub(r)}</small>` : ''}</th>
       ${COLS.slice(1).map(col => cell(col, r)).join('')}
     </tr>${details ? `<tr class="lot-note"><td colspan="${COLS.length}">${icon('check')}${A.esc(details)}</td></tr>` : ''}${locked ? `<tr class="lot-note"><td colspan="${COLS.length}">${icon('lock')}${A.esc(locked)}</td></tr>` : ''}`;
     }).join('')}</tbody>
@@ -2258,7 +2287,7 @@ function dividendReport() {
       <thead><tr><th>Stock</th><th>Broker</th><th class="num">Payments</th><th class="num">Dividends</th><th class="num">Yield at cost</th></tr></thead>
       <tbody>${list.map(row => {
         const base = baseOf(row);
-        return `<tr><td><a class="pf-link" href="${accountPath(row.account.id)}/h/${encodeURIComponent(row.symbol)}">${A.esc(row.symbol)}</a></td><td>${A.esc(row.account.name)}</td><td class="num">${row.count}</td><td class="num">${money(row.amount)}</td><td class="num">${base ? `${(row.amount / base * 100).toFixed(2)}%` : '–'}</td></tr>`;
+        return `<tr><td><a class="pf-link" href="${accountPath(row.account.id)}/h/${encodeURIComponent(row.symbol)}">${A.esc(row.symbol)}</a>${stockChips(row.account, row.symbol)}</td><td>${A.esc(row.account.name)}</td><td class="num">${row.count}</td><td class="num">${money(row.amount)}</td><td class="num">${base ? `${(row.amount / base * 100).toFixed(2)}%` : '–'}</td></tr>`;
       }).join('')}</tbody>
     </table></div></section>`}
     <p class="muted small">Before tax. Worked out from Yahoo Finance dividend history and what you held on each ex-date, so it may differ slightly from what reached your bank. Yield is on the cumulative amount invested up to the end of the selected period, net of shares sold by then.</p>`;
@@ -2555,7 +2584,7 @@ function gainsReport() {
     </div>
     ${!rows.length ? `<div class="empty">${icon('file')}<p>No sales for this selection.</p></div>` : !detailed() ? '' : `<section class="panel"><h2>By stock</h2><div class="holdings-wrap"><table class="holdings lots">
       <thead><tr><th>Stock</th><th>Broker</th><th class="num">Sold for</th><th class="num">Short term</th><th class="num">Long term</th><th class="num">Intraday</th><th class="num">Total</th></tr></thead>
-      <tbody>${[...byStock.values()].sort((a, b) => b.gain - a.gain).map(row => `<tr><td><a class="pf-link" href="${accountPath(row.account.id)}/h/${encodeURIComponent(row.symbol)}">${A.esc(row.symbol)}</a></td><td>${A.esc(row.account.name)}</td><td class="num">${money(row.proceeds)}</td>${cellGain(row['Short term'])}${cellGain(row['Long term'])}${cellGain(row.Intraday)}${cellGain(row.gain)}</tr>`).join('')}</tbody>
+      <tbody>${[...byStock.values()].sort((a, b) => b.gain - a.gain).map(row => `<tr><td><a class="pf-link" href="${accountPath(row.account.id)}/h/${encodeURIComponent(row.symbol)}">${A.esc(row.symbol)}</a>${stockChips(row.account, row.symbol)}</td><td>${A.esc(row.account.name)}</td><td class="num">${money(row.proceeds)}</td>${cellGain(row['Short term'])}${cellGain(row['Long term'])}${cellGain(row.Intraday)}${cellGain(row.gain)}</tr>`).join('')}</tbody>
     </table></div></section>
     <details class="panel pf-details"><summary>Every sale (${rows.length})</summary><div class="holdings-wrap"><table class="holdings lots">
       <thead><tr><th>Sold</th><th>Bought</th><th>Stock</th><th>Type</th><th class="num">Shares</th><th class="num">Buy price</th><th class="num">Sell price</th><th class="num">Gain</th></tr></thead>
@@ -2600,7 +2629,7 @@ function resetsReport() {
     byStock.set(key, row);
   }
   const cellGain = v => `<td class="num ${tone(v)}">${v ? money(v, true) : '–'}</td>`;
-  const stockLink = (account, symbol) => `<a class="pf-link" href="${accountPath(account.id)}/h/${encodeURIComponent(symbol)}">${A.esc(symbol)}</a>`;
+  const stockLink = (account, symbol) => `<a class="pf-link" href="${accountPath(account.id)}/h/${encodeURIComponent(symbol)}">${A.esc(symbol)}</a>${stockChips(account, symbol)}`;
   const lotRows = (x, lots, label) => lots.map(l => `<tr><td>${day(x.date)}</td><td>${A.esc(x.symbol)}</td><td>${label}</td><td>${day(l.date)}</td><td class="num">${qtyText(l.qty)}</td><td class="num">${perShare(l.price * x.rate)}</td><td class="num">${money(l.qty * l.price * x.rate)}</td></tr>`).join('');
   return `${filters}
     <div class="stats">
@@ -3482,7 +3511,7 @@ function performerRows(list) {
   return `<div class="holdings-wrap"><table class="holdings pf-summary">
     <thead><tr><th>Ticker</th><th>Stock name</th><th>Brokers</th>${['Money put in', 'Market value', 'Total return', 'Return', 'XIRR'].map(h => `<th class="num">${h}</th>`).join('')}</tr></thead>
     <tbody>${list.map(l => `<tr>
-      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}">${A.esc(l.symbol)}</a></th>
+      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}">${A.esc(l.symbol)}</a>${stockChips(l.holders[0], l.symbol)}</th>
       <td class="pf-name" title="${A.esc(l.name)}">${A.esc(l.name) || '–'}</td>
       <td class="pf-name" title="${A.esc(l.brokers)}">${A.esc(l.brokers)}</td>
       <td class="num">${money(l.put)}</td>
@@ -3829,7 +3858,7 @@ function entryStocks(merged) {
   return `<div class="holdings-wrap"><table class="holdings pf-summary">
     <thead><tr><th>Ticker</th><th>Stock name</th><th class="num">Cost of holdings</th><th class="num">First bought</th><th class="num">P/E when you bought</th><th class="num">P/E today</th></tr></thead>
     <tbody>${rows.map(l => `<tr>
-      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}">${A.esc(l.symbol)}</a></th>
+      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}">${A.esc(l.symbol)}</a>${stockChips(l.holders[0], l.symbol)}</th>
       <td class="pf-name" title="${A.esc(l.name)}">${A.esc(l.name) || '–'}</td>
       <td class="num">${money(l.paid)}</td>
       <td class="num">${l.first === '9999' ? '–' : day(l.first)}</td>
@@ -3893,7 +3922,7 @@ function metricsReport() {
       ${winners.length ? `<div class="holdings-wrap"><table class="holdings pf-summary">
         <thead><tr><th>Ticker</th><th>Stock name</th><th>Market cap</th><th class="num">Held since</th><th class="num">Your XIRR</th><th>Index</th><th class="num">Index XIRR</th><th class="num">Alpha</th></tr></thead>
         <tbody>${winners.map(l => `<tr>
-          <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}">${A.esc(l.symbol)}</a></th>
+          <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}">${A.esc(l.symbol)}</a>${stockChips(l.holders[0], l.symbol)}</th>
           <td class="pf-name" title="${A.esc(l.name)}">${A.esc(l.name) || '–'}</td>
           <td>${A.esc(bandOf('cap', l))}</td>
           <td class="num">${day(l.start)}</td>
@@ -3976,14 +4005,19 @@ function sectionTabs(key, sections) {
     ${sections.find(s => s.id === pick).html}`;
 }
 
+// The index choices for a list: the Nifty indexes its stocks are in, then F&O stocks,
+// which cut across them.
+const indexChoices = list => [...orderBands('index', new Set(list.map(l => bandOf('index', l)))), ...(list.some(l => isFno(l.symbol)) ? [FNO_NAME] : [])];
+const inIndexChoice = (l, name) => (name === FNO_NAME ? isFno(l.symbol) : bandOf('index', l) === name);
+
 // With the Index level on, a tab for each Nifty index over a table, and one for
 // all of them; the choice is kept under `key`. Returns the tabs and the rows to show.
 function indexTabs(key, rows) {
   syncMembers();
-  const names = orderBands('index', new Set(rows.map(l => bandOf('index', l))));
+  const names = indexChoices(rows);
   const saved = A.ls.get(key, 'all');
   const pick = names.includes(saved) ? saved : 'all';
-  const inIndex = name => rows.filter(l => bandOf('index', l) === name);
+  const inIndex = name => rows.filter(l => inIndexChoice(l, name));
   const tab = (id, label, n) => `<button role="tab" data-index-tab="${A.esc(id)}" data-key="${key}" aria-pressed="${id === pick}" aria-selected="${id === pick}"><span>${A.esc(label)}</span> <span class="muted small">${n}</span></button>`;
   return {
     all: pick === 'all',
@@ -4056,15 +4090,15 @@ function ratingReport() {
   syncMembers();
   const NONE = 'Unclassified';
   const sectorOf = l => l.sector || NONE;
-  const indexes = orderBands('index', new Set(list.map(l => bandOf('index', l))));
+  const indexes = indexChoices(list);
   const index = indexes.includes(A.ls.get('pfRateIndexPick', 'all')) ? A.ls.get('pfRateIndexPick', 'all') : 'all';
-  const inIndex = l => index === 'all' || bandOf('index', l) === index;
+  const inIndex = l => index === 'all' || inIndexChoice(l, index);
   const sectorNames = [...new Set(list.filter(inIndex).map(sectorOf))].sort((a, b) => (a === NONE) - (b === NONE) || a.localeCompare(b));
   const sector = sectorNames.includes(A.ls.get('pfRateSector', 'all')) ? A.ls.get('pfRateSector', 'all') : 'all';
   const shown = rows.filter(l => inIndex(l) && (sector === 'all' || sectorOf(l) === sector));
   const pickList = (id, label, value, names, count) => `<label for="${id}">${label}</label>
         <select class="select" id="${id}"><option value="all">All (${count(() => true)})</option>${names.map(n => `<option value="${A.esc(n)}"${n === value ? ' selected' : ''}>${A.esc(n)} (${count(n)})</option>`).join('')}</select>`;
-  const indexPick = pickList('r-rate-index', 'Index', index, indexes, n => rows.filter(typeof n === 'function' ? n : l => bandOf('index', l) === n).length);
+  const indexPick = pickList('r-rate-index', 'Index', index, indexes, n => rows.filter(typeof n === 'function' ? n : l => inIndexChoice(l, n)).length);
   const sectorPick = pickList('r-rate-sector', 'Sector', sector, sectorNames, n => rows.filter(l => inIndex(l) && (typeof n === 'function' || sectorOf(l) === n)).length);
   return `${filters}
     <div class="period"><div class="status" id="pf-status">${statusLine()}</div><button class="btn sm" data-act="pf-refresh">${icon('restore')}<span>Refresh</span></button></div>
@@ -4082,7 +4116,7 @@ function ratingReport() {
       <div class="holdings-wrap"${shown.length ? '' : ' hidden'}><table class="holdings rt-table">
         <thead><tr>${shownColumns.map(head).join('')}</tr></thead>
         <tbody>${rateBody(shown, shownColumns.length, l => `<tr>
-          <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(l.name)}">${A.esc(l.symbol)}</a></th>
+          <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(l.name)}">${A.esc(l.symbol)}</a>${stockChips(l.holders[0], l.symbol)}</th>
           <td>${ratingChip('verdict', l.verdict)}</td>
           <td class="num">${l.marketCap == null ? '–' : crores(l.marketCap)}</td>
           ${hide ? '' : RETURN_KEYS.map(k => `<td class="num ${tone(l[k])}">${pct(l[k])}</td>`).join('')}
@@ -4135,7 +4169,7 @@ function lifecycleReport() {
   const row = l => {
     const m = lcMultiple(l, l.lc);
     return `<tr>
-      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a></th>
+      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a>${stockChips(l.holders[0], l.symbol)}</th>
       <td class="lc-lens" title="${A.esc(SECTOR_LENSES[l.lc.lens].lens)}">${A.esc(SECTOR_LENSES[l.lc.lens].label)}</td>
       <td class="num ${tone(l.lc.growth)}">${pct(l.lc.growth)}</td>
       <td class="num">${plainPct(l.operatingMargin ?? l.netMargin)}</td>
@@ -4253,17 +4287,17 @@ function lcRankReport() {
   const cols = 4 + FACTOR_KEYS.length;
   const row = ({ l, rank }) => `<tr>
       <td class="num lc-rank">${rank ? `#${rank}` : '–'}</td>
-      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a></th>
+      <th scope="row"><a href="${accountPath(l.holders[0].id)}/h/${encodeURIComponent(l.symbol)}" title="${A.esc(`${l.name ?? l.symbol}. ${l.lc.why}`)}">${A.esc(l.symbol)}</a>${stockChips(l.holders[0], l.symbol)}</th>
       <td>${lcBadge(l.lc.stage, l.lc.why)}</td>
       ${l.lc.factors.map(f => `<td class="num lc-f ${f.weight ? lcTone(f.score) : 'lc-off'}" title="${A.esc(`${FACTORS[f.key].label}, weight ${f.weight}: ${lcFactorTitle(f)}`)}">${f.score ?? '–'}</td>`).join('')}
       <td class="num"><span class="lc-score ${lcTone(l.lc.score)}">${l.lc.score ?? '–'}<small>${l.lc.label ?? ''}</small></span></td>
     </tr>`;
   // An index to rank within, All by default, then a sector.
   syncMembers();
-  const indexes = orderBands('index', new Set(all.map(l => bandOf('index', l))));
+  const indexes = indexChoices(all);
   const savedIndex = A.ls.get('pfLcRankIndex', 'all');
   const index = indexes.includes(savedIndex) ? savedIndex : 'all';
-  const pool = index === 'all' ? all : all.filter(l => bandOf('index', l) === index);
+  const pool = index === 'all' ? all : all.filter(l => inIndexChoice(l, index));
   const sectors = [...new Set(pool.map(sectorOf))].sort((a, b) => (a === NONE) - (b === NONE) || a.localeCompare(b));
   const sections = sectors.map(sector => {
     const here = pool.filter(l => sectorOf(l) === sector);
@@ -4287,7 +4321,7 @@ function lcRankReport() {
       const saved = A.ls.get('pfLcRankSector', sections[0].id);
       const pick = sections.find(s => s.id === saved) ?? sections[0];
       return `<div class="pf-sort rt-group-row"><label for="lc-rank-index">Index</label>
-        <select class="select" id="lc-rank-index"><option value="all">All (${all.length})</option>${indexes.map(n => `<option value="${A.esc(n)}"${n === index ? ' selected' : ''}>${A.esc(n)} (${all.filter(l => bandOf('index', l) === n).length})</option>`).join('')}</select></div>
+        <select class="select" id="lc-rank-index"><option value="all">All (${all.length})</option>${indexes.map(n => `<option value="${A.esc(n)}"${n === index ? ' selected' : ''}>${A.esc(n)} (${all.filter(l => inIndexChoice(l, n)).length})</option>`).join('')}</select></div>
         <div class="pf-sort rt-group-row"><label for="lc-rank-sector">Sector</label>
         <select class="select" id="lc-rank-sector">${sections.map(s => `<option value="${A.esc(s.id)}"${s === pick ? ' selected' : ''}>${A.esc(s.label)} (${s.count})</option>`).join('')}</select></div>
         ${pick.html}`;
@@ -4426,7 +4460,7 @@ function peersPanel(account, line, ranks) {
     <p class="muted small chart-note">Your ${accountMarkets(account)[0] === 'us' ? 'US' : 'Indian'} stocks in the same ${use[0]}, ${A.esc(use[1])}, ranked by the Verdict score from the Fundamental analysis page, best first. Only stocks you hold are compared.</p>
     <div class="holdings-wrap"><table class="holdings lots pf-peers"><thead><tr><th class="num">Rank</th><th>Ticker</th><th>Verdict</th><th class="num">Score</th><th>Market cap</th><th class="num">Market value</th></tr></thead>
     <tbody>${r.list.map((x, i) => `<tr${x.l.symbol === line.symbol ? ' class="pf-peer-me"' : ''}><td class="num">${x.rank ?? '–'}</td>
-      <th scope="row"><a href="${accountPath(x.l.holders[0].id)}/h/${encodeURIComponent(x.l.symbol)}">${A.esc(x.l.symbol)}</a><small class="pf-row-name">${A.esc(x.l.name ?? '')}</small></th>
+      <th scope="row"><a href="${accountPath(x.l.holders[0].id)}/h/${encodeURIComponent(x.l.symbol)}">${A.esc(x.l.symbol)}</a>${stockChips(x.l.holders[0], x.l.symbol)}<small class="pf-row-name">${A.esc(x.l.name ?? '')}</small></th>
       <td>${ratingChip('verdict', x.v)}</td><td class="num">${x.v ? `${x.v.score > 0 ? '+' : ''}${x.v.score.toFixed(2)}` : '–'}</td>
       <td>${capBadge(x.l)}</td><td class="num">${money(x.l.value)}</td></tr>`).join('')}</tbody></table></div>
   </section>`;
@@ -4756,6 +4790,7 @@ function publicFreshness() {
     { label: 'Index P/E and P/B', at: nse?.quotedAt ?? 0, points: market.filter(m => /^IX:[a-z0-9]+$/.test(m.symbol) && m.f?.pe != null).length, limit: 7, note: nse?.f?.asOf ? `NSE file of ${nse.f.asOf}` : '' },
     { label: 'Index P/E history', at: newest(pe.map(m => m.at ?? 0)), points: pe.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0), limit: 40, note: peLast ? `To ${monthText(peLast, { month: 'short', year: 'numeric' })}` : 'Loads when Metrics opens' },
     { label: 'Sector P/Es', at: sector?.quotedAt ?? 0, points: sector ? Object.keys(sector.f ?? {}).length : 0, limit: 7 },
+    { label: 'F&O and surveillance lists', at: labelsAsOf() ? Date.parse(labelsAsOf()) : 0, points: labelCounts().fno + labelCounts().surveillance, limit: 5, note: labelsAsOf() ? `${labelCounts().fno} F&O stocks, ${labelCounts().surveillance} under surveillance` : '' },
     ...(dataMode() === 'hybrid' ? [{ label: 'App\'s public data copy', at: repoAt, points: 0, limit: 14, note: 'Older months, refreshed weekly' }] : []),
   ];
 }
@@ -4899,8 +4934,10 @@ function stockView(r) {
   const ranks = peerRanks(account, line);
   const verdict = stockRatings(line)?.verdict;
   const lcHere = line.group === 'Stocks' ? lifecycleScore(line, lcSettings(), RANGES) : null;
-  const strip = line.group === 'Stocks' && (capBadge(line) || ranks) ? `<div class="pf-stock-strip">
+  const chips = line.group === 'Stocks' ? stockChips(account, r.symbol) : '';
+  const strip = line.group === 'Stocks' && (capBadge(line) || ranks || chips) ? `<div class="pf-stock-strip">
       ${capBadge(line)}
+      ${chips}
       ${verdict ? ratingChip('verdict', verdict) : ''}
       ${lcHere ? lcBadge(lcHere.stage, lcHere.why) : ''}
       ${ranks?.industry?.of ? `<span class="pf-rank" title="Among your stocks in the same sector and industry, by Verdict score">${icon('chart')}<b>${rankText(ranks.industry)}</b> in ${A.esc(line.industry)}</span>` : ''}
@@ -5019,7 +5056,7 @@ function reconcileView(r) {
       ${bad.length ? `<section class="panel">
         <div class="panel-head"><h2>Differences (${bad.length})</h2><button class="btn sm primary" data-act="pf-match-all" data-id="${account.id}"${job.running ? ' disabled' : ''}>Match broker for all</button></div>
         <div class="rows">${bad.map(x => `<div class="sub pay-row"><div class="sub-main"><span class="sub-text">
-            <a class="card-title" href="${accountPath(account.id)}/h/${encodeURIComponent(x.symbol)}">${A.esc(x.symbol)}</a>
+            <a class="card-title" href="${accountPath(account.id)}/h/${encodeURIComponent(x.symbol)}">${A.esc(x.symbol)}</a>${stockChips(account, x.symbol)}
             <span class="card-meta">Tradebooks ${qtyText(x.qty)} at ${money(x.avg)} · Broker ${qtyText(x.fileQty)}${x.fileAvg ? ` at ${money(x.fileAvg)}` : ''}</span>
             <span class="card-meta">${WHY[x.status]}</span>
             ${noteFor(account.id, x.symbol)?.comment ? `<span class="card-meta">Your note: ${A.esc(noteFor(account.id, x.symbol).comment)}</span>` : ''}
@@ -5031,7 +5068,7 @@ function reconcileView(r) {
         </div>`).join('')}</div>
       </section>` : `<section class="panel"><h2>All holdings match</h2><p class="muted">Quantity and cost per share agree with the broker's file.</p></section>`}
       ${acted.length ? `<details class="panel pf-details"><summary>System notes on stock actions (${done} of ${acted.length} reviewed)</summary>
-        <div class="rows">${acted.map(p => `<div class="pf-acted"><a class="card-title" href="${accountPath(account.id)}/h/${encodeURIComponent(p.symbol)}">${A.esc(p.symbol)}</a>${reviewBlock(account, p.symbol, p)}</div>`).join('')}</div>
+        <div class="rows">${acted.map(p => `<div class="pf-acted"><a class="card-title" href="${accountPath(account.id)}/h/${encodeURIComponent(p.symbol)}">${A.esc(p.symbol)}</a>${stockChips(account, p.symbol)}${reviewBlock(account, p.symbol, p)}</div>`).join('')}</div>
       </details>` : ''}
       ${fixes.length ? `<section class="panel"><h2>Your overrides (${fixes.length})</h2>
         <div class="rows">${fixes.map(f => `<div class="sub pay-row"><div class="sub-main"><span class="sub-text"><span class="card-title">${A.esc(f.symbol)}</span><span class="card-meta">${f.type === 'allot'
@@ -5346,6 +5383,7 @@ export function portfolioView(r) {
   else homeView(r);
   // The strip's indices load at most once an hour, whenever a page showing it opens.
   if (A.$('.pf-tickers')) refreshTickers();
+  refreshLabels();
   // The member lists feed both the Index grouping and Asset type's stock sub-groups.
   if (['index', 'asset'].includes(groupKey())) refreshMembers();
   if (!A.S.brokerAccounts.length || !firstVisit) return;

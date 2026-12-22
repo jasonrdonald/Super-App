@@ -2,6 +2,8 @@
 // is chosen because it answers a browser directly. Only ticker symbols and fund
 // or coin names leave the device, never quantities or amounts.
 
+import { parseFno, parseSurveillance } from './stock-labels.js';
+
 const timed = (ms = 20000) => AbortSignal.timeout(ms);
 
 // The weekly public data job runs this file outside a browser, where no source
@@ -395,6 +397,26 @@ async function closingBefore(from, days) {
     await new Promise(r => setTimeout(r, EVENT_GAP_MS));
   }
   return null;
+}
+
+// NSE's F&O stocks and the latest daily surveillance file, for the scheduled job, as
+// NSE refuses browsers and relays. Throws when either can't be read, so the job keeps
+// the list it has.
+export async function stockLabels(now = new Date()) {
+  const fno = parseFno(await direct('https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv'));
+  if (fno.length < 100) throw new Error('The F&O list could not be read');
+  const day = new Date(now.getTime() + 19800000);
+  for (let tries = 0; tries < 8; tries++, day.setUTCDate(day.getUTCDate() - 1)) {
+    if (day.getUTCDay() === 0 || day.getUTCDay() === 6) continue;
+    const asOf = day.toISOString().slice(0, 10);
+    const stamp = asOf.slice(8, 10) + asOf.slice(5, 7) + asOf.slice(2, 4);
+    const text = await direct(`https://nsearchives.nseindia.com/content/cm/REG_IND${stamp}.csv`);
+    if (!text.startsWith('ScripCode,')) { await new Promise(r => setTimeout(r, 1000)); continue; }
+    const surveillance = parseSurveillance(text);
+    if (!surveillance || text.split('\n').length < 1000) throw new Error('The surveillance file has changed its layout');
+    return { asOf, fno, surveillance };
+  }
+  throw new Error('No surveillance file in the last week');
 }
 
 // Each index's member symbols, from NSE's published lists. A list that can't be read

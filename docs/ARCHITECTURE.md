@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.65.2**.
+Version described: **1.65.3**.
 
 ---
 
@@ -60,7 +60,7 @@ flowchart LR
 ```
 
 - **Hosting:** GitHub Pages. The workflow `.github/workflows/jekyll-gh-pages.yml` publishes the repository root on every push to `main`.
-- **Public data copy:** `data/public/` holds public market data as one file per market per year, with monthly prices nested by symbol and month inside. The tickers it covers are listed in `data/public/tickers/`, one file a market, with Indian stocks grouped by the narrowest Nifty index that holds them. Two workflows run `scripts/update-public-data.mjs`. The weekly one (`.github/workflows/public-data.yml`) reads only the year files that hold the last few months, downloads those months again and rewrites them. The monthly one (`public-data-rebuild.yml`) downloads full histories, regroups the Indian stocks for index rebalances, and refreshes the index member lists. Each checks every file with `checkPublicFiles` (allowed fields only, and no text that looks like an email, tax ID or long number), commits the result and starts a Pages deploy. In Hybrid mode the app reads this copy for older months; the service worker leaves `data/public/` to the network.
+- **Public data copy:** `data/public/` holds public market data as one file per market per year, with monthly prices nested by symbol and month inside. The tickers it covers are listed in `data/public/tickers/`, one file a market, with Indian stocks grouped by the narrowest Nifty index that holds them. `data/public/labels/` holds the whole market's F&O stocks and surveillance measures, which the app reads every few hours. Three workflows run `scripts/update-public-data.mjs`: one refreshes those lists each trading evening, and two keep the rest. The weekly one (`.github/workflows/public-data.yml`) reads only the year files that hold the last few months, downloads those months again and rewrites them. The monthly one (`public-data-rebuild.yml`) downloads full histories, regroups the Indian stocks for index rebalances, and refreshes the index member lists. Each checks every file with `checkPublicFiles` (allowed fields only, and no text that looks like an email, tax ID or long number), commits the result and starts a Pages deploy. In Hybrid mode the app reads this copy for older months; the service worker leaves `data/public/` to the network.
 - **Local serving:** `serve.ps1`, a minimal static server on `localhost:8080` with `no-cache` headers. The `.claude/launch.json` file defines the preview server.
 
 ---
@@ -106,6 +106,7 @@ js/
   xlsx-write.js          Writes styled .xlsx workbooks (stored zip)
   portfolio-import.js    Broker files → trades/holdings (columns found by heading)
   fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L, legs, strategy detection and capital estimates
+  stock-labels.js        F&O and surveillance lists and their chips
   tickers.js             Company name → ticker matching
   market.js              All public market-data fetches
   public-data.js         Market data as per-year files: build, privacy check, load the served copy, merge; zip writer
