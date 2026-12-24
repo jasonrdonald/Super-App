@@ -175,7 +175,7 @@ export function reconcileBuckets(buckets, sources) {
       // A holding you chose to ignore at this broker, such as coins you never bought.
       if ((src.ignore ?? []).includes(p.symbol)) {
         const held = p.lots.reduce((n, l) => n + l.qty, 0);
-        ignoredHeld.push({ key: `${src.market === 'IN' && src.lines.find(l => l.symbol === p.symbol)?.mutualFund ? 'MF' : src.market}:${p.symbol}`, symbol: p.symbol, held, broker: src.account.name, accountId: src.account.id });
+        ignoredHeld.push({ key: `${src.market === 'IN' && src.lines.find(l => l.symbol === p.symbol)?.mutualFund ? 'MF' : src.market}:${p.symbol}`, symbol: p.symbol, held, broker: src.account.name, accountId: src.account.id, skipped: !!src.skipped?.includes(p.symbol) });
         continue;
       }
       const line = src.lines.find(l => l.symbol === p.symbol);

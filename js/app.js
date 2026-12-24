@@ -447,6 +447,7 @@ function parseRoute(hash) {
     if (p[2] === 'transfers') return { ...base, page: 'transfers' };
     if (p[2] === 'consolidated') return { ...base, page: 'consolidated' };
     if (p[2] === 'buckets') return { ...base, page: 'buckets', tab: p.slice(3).join('/') || undefined };
+    if (p[2] === 'index') return { ...base, page: 'index', tab: p[3] };
     if (p[2] === 'data' || p[2] === 'imports' || p[2] === 'disclosure') return { ...base, page: p[2] };
     if (p[2] !== 'a' || !p[3]) return null;
     if (p[4] === 'h') return { ...base, page: 'stock', id: p[3], symbol: p[5] };

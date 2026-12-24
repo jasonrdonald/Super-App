@@ -501,6 +501,10 @@ export function cleanAccount(x) {
     currency: x.currency === 'USD' ? 'USD' : 'INR',
     // Tickers this account holds that the bucket reconciliation leaves out.
     ...(Array.isArray(x.bucketIgnore) && x.bucketIgnore.length ? { bucketIgnore: [...new Set(x.bucketIgnore.map(s => text(s, 120)).filter(Boolean))].slice(0, 100) } : {}),
+    // Tickers no longer active, left out of holdings, totals and public data.
+    ...(Array.isArray(x.ignoreTickers) && x.ignoreTickers.length ? { ignoreTickers: [...new Set(x.ignoreTickers.map(s => text(s, 120)).filter(Boolean))].slice(0, 500) } : {}),
+    // An inactive broker, kept off the Portfolio page.
+    ...(x.hidden === true ? { hidden: true } : {}),
     createdAt: finite(x.createdAt, t), updatedAt: finite(x.updatedAt, t),
   };
 }

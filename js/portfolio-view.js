@@ -2,10 +2,10 @@ import { icon } from './icons.js';
 import * as db from './db.js';
 import { CONFIG } from './config.js';
 import { shortAmounts, shortMoney } from './format.js';
-import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
+import { CHANGE_PERIODS, ISSUE_LABEL, xirr, costHeldAt, baseSymbol, allActions, buildPositions, summarizePosition, positionQty, positionCost, summarizeAll, reconcile, basisResets, originalShares, splitTaken, cleanAccount, cleanTrade, cleanHoldingsFile, cleanAdjustment, cleanContract, cleanTransfer, cleanFee, cleanNote, cleanMarket } from './portfolio.js';
 import { parseBrokerFile } from './portfolio-import.js';
 import { KIND_LABEL, STRATEGY_NAMES, fnoContracts, fnoLegs, fnoStrategies, detectStrategy, estimateCapital, MARGIN_RATES, outerStatements, cleanFnoTrade, cleanFnoStatement, cleanFnoStrategy } from './fno.js';
-import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, marketTickers, marketStatus, BENCHMARKS, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
+import { stockQuotes, usQuotes, usdInr, stockEvents, monthlyPrices, indexValuations, monthEndValuations, sectorPes, fundMonths, fundQuote, fundCodes, fundNav, cryptoQuotes, cryptoStarts, listedSecurities, marketTickers, tickerHistory, marketStatus, BENCHMARKS, MARKET_TICKERS, indexMembers, firstPrice, EVENT_GAP_MS } from './market.js';
 import { mergeMonths, applyPublicFiles, publicSummary, loadRepoFiles } from './public-data.js';
 import { LABELS_PATH, FNO_NAME, setLabels, labelChips, labelsAsOf, labelCounts, isFno } from './stock-labels.js';
 import { CORPORATE_ACTIONS } from './corporate-actions.js';
@@ -187,6 +187,7 @@ const invalidate = () => cache.clear();
 const accountById = id => A.S.brokerAccounts.find(a => a.id === id);
 const accounts = () => [...A.S.brokerAccounts].sort((a, b) => a.createdAt - b.createdAt);
 const holdingsOf = id => A.S.brokerHoldings.find(h => h.id === id);
+const isIgnored = (account, symbol) => !!account.ignoreTickers?.includes(symbol);
 const accountPath = id => `${HOME}/a/${id}`;
 
 // The currency on screen: a broker's own on its pages, rupees on the main page.
@@ -323,7 +324,9 @@ function computed(account, skipResets = false) {
       const kind = raw === 'Stocks' && f.type === 'fund' ? 'ETFs' : raw;
       const mutualFund = kind === 'Mutual funds';
       const group = mutualFund || kind === 'ETFs' ? fundGroup(`${p.symbol} ${record?.name ?? ''}`, kind) : kind;
-      const line = { ...summarizePosition(p, quoteFor(p.symbol, rows, market)), group, mutualFund, name: record?.name ?? (mutualFund ? p.symbol : '') };
+      // An ignored ticker counts for nothing now, but what it earned in the past still does.
+      const ignored = isIgnored(account, p.symbol);
+      const line = { ...(ignored ? summarizePosition({ ...p, lots: [] }, null) : summarizePosition(p, quoteFor(p.symbol, rows, market))), ...(ignored ? { ignored } : {}), group, mutualFund, name: record?.name ?? (mutualFund ? p.symbol : '') };
       const fileRow = rows.find(r => baseSymbol(r.symbol) === p.symbol);
       if (isUsd(account) && f.marketCap != null) line.capInr = f.marketCap * (fxRate() ?? 1);
       Object.assign(line, f, { sector: f.sector ?? (fileRow?.sector || undefined) });
@@ -336,7 +339,8 @@ function computed(account, skipResets = false) {
       }
       if (price != null && sma200) line.vsSma200 = (price / sma200 - 1) * 100;
       return line;
-    });
+    })
+    .filter(l => !l.ignored || l.soldCost || l.realized || l.dividends);
   const held = lines.filter(l => l.qty > EPS);
   const result = {
     positions, lines, held, dropped: positions.dropped,
@@ -488,7 +492,7 @@ export function bucketSources() {
       account: { id: a.id, name: a.name, kind: a.kind },
       market: isUsd(a) ? 'US' : a.kind === 'crypto' ? 'CR' : a.kind === 'mf' ? 'MF' : 'IN',
       rate: isUsd(a) ? fxRate() : 1,
-      positions: [...c.positions.values()], lines: c.lines, actions: allActions(marketFor(a)), ignore: a.bucketIgnore ?? [],
+      positions: [...c.positions.values()], lines: c.lines, actions: allActions(marketFor(a)), ignore: [...(a.bucketIgnore ?? []), ...(a.ignoreTickers ?? [])], skipped: a.ignoreTickers ?? [],
     };
   });
 }
@@ -501,7 +505,7 @@ export const portfolioNav = () => [
   { id: 'fundamental', name: 'Fundamental analysis', icon: 'sigma', href: `${HOME}/fundamental` },
   { id: 'transfers', name: 'Transfers', icon: 'swap', href: `${HOME}/transfers` },
   { id: 'buckets', name: 'Yahoo buckets', icon: 'columns', href: `${HOME}/buckets` },
-  ...(accounts().length ? [{ id: 'brokers', name: 'Brokers', icon: 'briefcase', children: accounts().map(a => ({ id: a.id, name: a.name, icon: a.kind === 'crypto' ? 'cloud' : a.kind === 'mf' ? 'chart' : 'card', href: accountPath(a.id) })) }] : []),
+  ...(accounts().length ? [{ id: 'brokers', name: 'Brokers', icon: 'briefcase', children: accounts().filter(isListed).map(a => ({ id: a.id, name: a.name, icon: a.kind === 'crypto' ? 'cloud' : a.kind === 'mf' ? 'chart' : 'card', href: accountPath(a.id) })) }] : []),
   { id: 'imports', name: 'Data imports', icon: 'clock', href: `${HOME}/imports`, foot: true },
   { id: 'data', name: 'Data sources', icon: 'settings', href: `${HOME}/data`, foot: true },
   { id: 'disclosure', name: 'Data disclosure', icon: 'info', href: `${HOME}/disclosure`, foot: true },
@@ -509,6 +513,7 @@ export const portfolioNav = () => [
 
 export function portfolioRouteValid(r) {
   if (['home', 'add', 'reports', 'analysis', 'fundamental', 'transfers', 'consolidated', 'buckets', 'data', 'imports', 'disclosure'].includes(r.page)) return true;
+  if (r.page === 'index') return MARKET_TICKERS.some(x => x.id === r.tab);
   if (!accountById(r.id)) return false;
   if (r.page === 'stock') return !!computed(accountById(r.id)).positions.get(r.symbol);
   return ['account', 'reconcile', 'trade'].includes(r.page);
@@ -545,11 +550,12 @@ async function refreshQuotes() {
   const stock = new Set(), funds = new Map(), coins = new Set(), us = new Set();
   for (const a of accounts()) {
     if (isUsd(a)) {
-      computed(a).lines.forEach(l => { us.add(l.symbol); });
+      computed(a).lines.forEach(l => { if (!l.ignored) us.add(l.symbol); });
       continue;
     }
     const rows = holdingsOf(a.id)?.rows;
     for (const line of computed(a).lines) {
+      if (line.ignored) continue;
       const open = line.qty > EPS;
       // A fund the broker no longer lists was probably redeemed, so it isn't valued.
       const listed = !rows || rows.some(r => baseSymbol(r.symbol) === line.symbol);
@@ -718,6 +724,7 @@ const MARKET_MARK = {
   crypto: '<svg class="pf-flag pf-coin" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5.6" fill="#F7931A"/><text x="6" y="8.6" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" font-family="system-ui,sans-serif">₿</text></svg>',
 };
 
+const indexPath = id => `${HOME}/index/${id}`;
 // Gold sits only in the strip: no broker or holding belongs to it.
 const TICKER_GROUPS = [...MARKET_GROUPS, { id: 'gold', label: 'Gold' }];
 const GOLD_MARK = '<svg class="pf-flag pf-bar" viewBox="0 0 18 12" aria-hidden="true"><path d="M4.5 1.5h9L17 10.5H1z" fill="#E3B341"/><path d="M4.5 1.5h9l1.2 3H3.3z" fill="#F6D77A"/></svg>';
@@ -758,8 +765,8 @@ function tickerStrip(markets) {
     const value = m?.price == null ? '–' : x.market === 'crypto' || x.market === 'gold' ? `₹${rupees.format(m.price)}` : level.format(m.price);
     const title = A.esc(`${x.name} · ${TICKER_GROUPS.find(g => g.id === x.market)?.label ?? ''}`);
     const s = exchangeStatus(x.market);
-    return `<div class="pf-ticker pf-mk-${x.market}" data-title="${title}" title="${title}${s ? ` · ${statusText(s)}` : ''}"><span class="pf-ticker-name">${x.market === 'gold' ? GOLD_MARK : MARKET_MARK[x.market] ?? ''}<span>${A.esc(x.short ?? x.name)}</span>${s ? statusMark(s) : ''}</span><span class="pf-ticker-value">${value}</span>
-      <span class="pf-ticker-change ${tone(p)}">${p == null ? (m ? `No ${PERIOD_LABELS[k]} yet` : 'Not loaded') : bigPct(p)}</span></div>`;
+    return `<a class="pf-ticker pf-mk-${x.market}" href="${indexPath(x.id)}" data-title="${title}" title="${title}${s ? ` · ${statusText(s)}` : ''}"><span class="pf-ticker-name">${x.market === 'gold' ? GOLD_MARK : MARKET_MARK[x.market] ?? ''}<span>${A.esc(x.short ?? x.name)}</span>${s ? statusMark(s) : ''}</span><span class="pf-ticker-value">${value}</span>
+      <span class="pf-ticker-change ${tone(p)}">${p == null ? (m ? `No ${PERIOD_LABELS[k]} yet` : 'Not loaded') : bigPct(p)}</span></a>`;
   };
   // Each market in its own row, under its name when more than one shows.
   const groups = TICKER_GROUPS.map(g => ({ ...g, items: list.filter(x => x.market === g.id) })).filter(g => g.items.length);
@@ -772,7 +779,7 @@ function tickerStrip(markets) {
     // The first chip of each market starts a group, set apart by a wider gap.
     const one = items.map((x, i) => card(x).replace('class="pf-ticker ', `class="pf-ticker${i && items[i - 1].market !== x.market || (i === 0 && items.at(-1).market !== x.market) ? ' pf-mk-first' : ''} `)).join('');
     const times = Math.max(1, Math.ceil(16 / items.length));
-    const extra = one.replace(/<div class="pf-ticker\b/g, '<div aria-hidden="true" class="pf-ticker');
+    const extra = one.replace(/<a class="pf-ticker\b/g, '<a aria-hidden="true" tabindex="-1" class="pf-ticker');
     const set = one + extra.repeat(times - 1);
     return `<div class="pf-ticker-row pf-marquee" style="--mq-time:${items.length * times * 9}s"><div class="pf-marquee-track">
       <div class="pf-marquee-set">${set}</div><div class="pf-marquee-set" aria-hidden="true">${extra.repeat(times)}</div></div></div>`;
@@ -787,6 +794,167 @@ function tickerStrip(markets) {
     <div class="pf-tickers-head"><h2 class="small-head">${title}${info('tickers')}</h2><span class="muted small">${span} · ${at ? `updated ${A.relDate(at)}, hourly` : 'loads hourly'}</span></div>
     ${rows}
   </section>`;
+}
+
+/* ---------- one index's graph ---------- */
+
+const INDEX_RANGES = { '1d': '1D', '5d': '5D', '1m': '1M', '6m': '6M', ytd: 'YTD', '1y': '1Y', '5y': '5Y' };
+// Which download each range is cut from, and how long that download stays fresh.
+const RANGE_SPAN = { '1d': '1d', '5d': '5d', '1m': '1y', '6m': '1y', ytd: '1y', '1y': '1y', '5y': '5y' };
+const SPAN_MAX_AGE = { '1d': 5 * 60e3, '5d': 30 * 60e3, '1y': 6 * 36e5, '5y': 24 * 36e5 };
+const historyBusy = new Set();
+const historyFailed = new Map();
+// Also in memory, so a full device storage doesn't mean loading again and again.
+const historyKept = new Map();
+const historyOf = key => historyKept.get(key) ?? A.ls.get(key, null);
+const historyKey = (id, span) => `pfIxHist:${id}:${span}`;
+
+async function loadHistory(ticker, span) {
+  const key = historyKey(ticker.id, span);
+  if (historyBusy.has(key) || Date.now() - (historyFailed.get(key) ?? 0) < 60e3) return;
+  if (Date.now() - (historyOf(key)?.at ?? 0) < SPAN_MAX_AGE[span]) return;
+  historyBusy.add(key);
+  try {
+    const got = await tickerHistory(ticker, span);
+    historyKept.set(key, { ...got, at: Date.now() });
+    A.ls.set(key, historyKept.get(key));
+    historyFailed.delete(key);
+  } catch {
+    historyFailed.set(key, Date.now());
+  } finally {
+    historyBusy.delete(key);
+  }
+  const r = A.S.route;
+  if (r?.page === 'index' && r.tab === ticker.id) indexView(r);
+}
+
+// The points a range shows, starting from the last price at or before it began: the
+// previous close for 1D, a week ago for 5D, as in the strip.
+function rangePoints({ points, zone }, range, market) {
+  const last = points.at(-1)[0];
+  const dayIn = t => new Date(t * 1000).toLocaleDateString('en-CA', { timeZone: zone });
+  let from;
+  if (range === '1d') from = STOCK_MARKETS.includes(market) ? points.find(p => dayIn(p[0]) === dayIn(last))[0] - 1 : last - 86400;
+  else if (range === '5d') from = last - 7 * 86400;
+  else {
+    const d = new Date(last * 1000);
+    const [y, m, day] = [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()];
+    const back = months => { const t = new Date(Date.UTC(y, m - months, 1)); t.setUTCDate(Math.min(day, new Date(Date.UTC(y, m - months + 1, 0)).getUTCDate())); return t.getTime() / 1000 + 86399; };
+    from = { '1m': () => back(1), '6m': () => back(6), ytd: () => Date.UTC(y, 0, 1) / 1000 - 1, '1y': () => back(12), '5y': () => back(60) }[range]();
+  }
+  const start = points.findLastIndex(p => p[0] <= from);
+  return points.slice(Math.max(start, 0));
+}
+const STOCK_MARKETS = ['in', 'us'];
+
+function indexView(r) {
+  const x = MARKET_TICKERS.find(t => t.id === r.tab);
+  const saved = A.ls.get('pfIxRange', '1d');
+  const range = INDEX_RANGES[saved] ? saved : '1d';
+  const span = RANGE_SPAN[range], key = historyKey(x.id, span);
+  const quote = A.S.market.find(m => m.symbol === tickerKey(x.id));
+  const rupee = x.market === 'crypto' || x.market === 'gold';
+  const nf = new Intl.NumberFormat(CONFIG.locale, rupee ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const price = v => `${rupee ? '₹' : ''}${nf.format(v)}`;
+  const kept = historyOf(key);
+  let points = kept?.points?.length > 1 ? rangePoints(kept, range, x.market) : null;
+  // Gold's line has the shape of the US contract in rupees. It ends at the MCX price and,
+  // where MCX's own change over the range is known, starts where that change puts it.
+  const mcx = x.inRupees ? quote?.perf?.[range] : null;
+  if (x.inRupees && points && quote?.price > 0) {
+    const [t0, t1] = [points[0][0], points.at(-1)[0]];
+    const end = quote.price / points.at(-1)[1];
+    const start = mcx == null ? end : quote.price / (1 + mcx / 100) / points[0][1];
+    points = points.map(([t, v]) => [t, v * (start + (end - start) * (t - t0) / (t1 - t0))]);
+  }
+  // The day's last 5-minute price isn't the official close, so 1D starts from the close
+  // behind the strip's own change, once the strip has loaded during that day's trading.
+  if (range === '1d' && points && STOCK_MARKETS.includes(x.market) && quote?.changePct != null && quote.price > 0 && (quote.quotedAt ?? 0) > (points[1][0] + 1200) * 1000) {
+    points = [[points[0][0], quote.price / (1 + quote.changePct / 100)], ...points.slice(1)];
+  }
+  loadHistory(x, span);
+  const busy = historyBusy.has(key);
+  const s = exchangeStatus(x.market);
+  const first = points?.[0][1], last = points?.at(-1)[1];
+  const change = points ? last - first : null, share = points ? change / first * 100 : null;
+  const values = points?.map(p => p[1]) ?? [];
+  const zone = STOCK_MARKETS.includes(x.market) ? kept?.zone : undefined;
+  const when = (t, opts) => new Intl.DateTimeFormat(CONFIG.locale, { timeZone: zone, ...opts }).format(new Date(t * 1000));
+  const full = t => (['1d', '5d'].includes(range) ? when(t, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : `${range === '5y' ? 'Week of ' : ''}${when(t, { day: 'numeric', month: 'short', year: 'numeric' })}`);
+  const tick = t => when(t, range === '1d' ? { hour: 'numeric' } : range === '5d' || range === '1m' ? { day: 'numeric', month: 'short' } : range === '5y' ? { year: 'numeric' } : { month: 'short', year: '2-digit' });
+  const startNote = range === '1d' ? (s ? 'from the previous close' : 'over the last 24 hours') : `from ${points ? full(points[0][0]) : ''}`;
+  A.view.innerHTML = `${hero(x.name, s ? statusText(s) : TICKER_GROUPS.find(g => g.id === x.market).label, HOME)}
+    <div class="scroll"><div class="pay-page pf-page">
+      <div class="pf-sort rt-group-row"><label for="ix-pick">Index</label>
+        <select class="select" id="ix-pick">${TICKER_GROUPS.map(g => `<optgroup label="${g.label}">${MARKET_TICKERS.filter(t => t.market === g.id).map(t => `<option value="${t.id}"${t === x ? ' selected' : ''}>${A.esc(t.name)}</option>`).join('')}</optgroup>`).join('')}</select></div>
+      <div class="seg pf-assets pf-tabs ix-ranges" role="group" aria-label="Period">${Object.entries(INDEX_RANGES).map(([k, label]) => `<button data-ix-range="${k}" aria-pressed="${k === range}">${label}</button>`).join('')}</div>
+      <div class="stats four">
+        ${stat('Latest', points ? price(last) : quote?.price != null ? price(quote.price) : '–', points ? full(points.at(-1)[0]) : '')}
+        ${stat(`Change · ${INDEX_RANGES[range]}`, share == null ? '–' : pct(share), points ? `${change > 0 ? '+' : change < 0 ? '-' : ''}${price(Math.abs(change))} ${startNote}` : '', tone(share))}
+        ${stat('High', points ? price(Math.max(...values)) : '–', 'Of the prices graphed')}
+        ${stat('Low', points ? price(Math.min(...values)) : '–', 'Of the prices graphed')}
+      </div>
+      <section class="panel"><h2>${A.esc(x.short ?? x.name)} · ${INDEX_RANGES[range]}${info('indexGraph')}</h2>
+        ${points ? `<div class="pf-chart ix-chart ${change < 0 ? 'down' : 'up'}" role="img" aria-label="${A.esc(`${x.name} over ${INDEX_RANGES[range]}: ${price(first)} to ${price(last)}, ${pct(share)}`)}"></div>`
+          : busy ? `<div class="status">${icon('restore')}<span>Loading the price history…</span></div>`
+            : `<div class="status">${icon('alert')}<span>The price history couldn't be loaded. The free source may be busy.</span></div><div class="btn-row"><button class="btn sm" id="ix-retry">${icon('restore')}<span>Try again</span></button></div>`}
+        <p class="muted small chart-note">${kept ? `Loaded ${A.relDate(kept.at)}${busy ? ', updating…' : historyFailed.has(key) ? '; the latest update failed' : ''}. ` : ''}${zone ? 'Times are the exchange\'s own. ' : ''}${x.inRupees ? 'MCX has no free price history, so this line is an estimate: US gold futures turned into rupees at each moment\'s dollar rate, set to the latest MCX price. ' + (mcx != null ? 'The change over the period is MCX\'s own; the moves in between are estimated.' : 'MCX\'s own moves can differ, and changes in import duty don\'t show.') : 'Prices can be up to 15 minutes late.'}</p>
+      </section>
+    </div></div>`;
+  A.$('#ix-pick').addEventListener('change', e => A.go(indexPath(e.target.value)));
+  A.$('#ix-retry')?.addEventListener('click', () => { historyFailed.delete(key); indexView(r); });
+  A.view.querySelectorAll('[data-ix-range]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfIxRange', b.dataset.ixRange); indexView(r); }));
+  const box = A.$('.ix-chart');
+  if (!box) return;
+  const draw = () => drawPrices(box, points, { price, full, tick });
+  const watcher = new ResizeObserver(() => (box.isConnected ? draw() : watcher.disconnect()));
+  watcher.observe(box);
+}
+
+// One price line on its own scale, with the starting price dashed. Points are evenly
+// spaced, so nights and weekends leave no gaps.
+function drawPrices(box, points, { price, full, tick }) {
+  const w = box.clientWidth, narrow = w < 560, h = narrow ? 240 : 320;
+  if (!w) return;
+  const values = points.map(p => p[1]), base = values[0];
+  const lo = Math.min(...values), hi = Math.max(...values), pad = (hi - lo || hi * 0.01) * 0.08;
+  const min = lo - pad, max = hi + pad;
+  const m = { l: 8, r: narrow ? 66 : 78, t: 12, b: 26 };
+  const x = i => m.l + i / (points.length - 1) * (w - m.l - m.r);
+  const y = v => m.t + (max - v) / (max - min) * (h - m.t - m.b);
+  // Round steps up the side.
+  const raw = (max - min) / 4, unit = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(n => n * unit).find(n => n >= raw);
+  const grid = [];
+  for (let v = Math.ceil(min / step) * step; v <= max; v += step) grid.push(v);
+  const axis = new Intl.NumberFormat(CONFIG.locale, { maximumFractionDigits: step < 1 ? 2 : 0 });
+  // A label where each new hour, day, month or year begins, thinned to fit.
+  const marks = points.map((p, i) => [i, tick(p[0])]).filter(([, text], i, all) => i > 0 && text !== all[i - 1][1]);
+  const every = Math.max(1, Math.ceil(marks.length / (narrow ? 5 : 8)));
+  const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+    ${grid.map(v => `<line class="g-grid" x1="${m.l}" x2="${w - m.r}" y1="${y(v)}" y2="${y(v)}"/><text class="g-axis" x="${w - m.r + 8}" y="${y(v) + 4}">${axis.format(v)}</text>`).join('')}
+    ${marks.filter((_, i) => i % every === 0).filter(([i]) => x(i) > 24 && x(i) < w - m.r - 12).map(([i, text]) => `<text class="g-axis" x="${x(i)}" y="${h - 8}" text-anchor="middle">${text}</text>`).join('')}
+    <path class="ix-area" d="${line}L${x(points.length - 1)} ${h - m.b}L${m.l} ${h - m.b}Z"/>
+    <line class="ix-base" x1="${m.l}" x2="${w - m.r}" y1="${y(base)}" y2="${y(base)}"/>
+    <path class="ix-line" d="${line}"/>
+    <circle class="ix-dot" cx="${x(points.length - 1)}" cy="${y(values.at(-1))}" r="3.5"/>
+    <line class="g-cross" y1="${m.t}" y2="${h - m.b}" hidden/><circle class="ix-dot ix-at" r="4" hidden/>
+  </svg><div class="g-tip" hidden></div>`;
+  const tip = box.querySelector('.g-tip'), cross = box.querySelector('.g-cross'), at = box.querySelector('.ix-at');
+  box.onpointermove = e => {
+    const px = e.clientX - box.getBoundingClientRect().left;
+    const i = Math.round(Math.min(Math.max((px - m.l) / (w - m.l - m.r), 0), 1) * (points.length - 1));
+    for (const k of ['x1', 'x2']) cross.setAttribute(k, x(i));
+    at.setAttribute('cx', x(i));
+    at.setAttribute('cy', y(values[i]));
+    cross.removeAttribute('hidden');
+    at.removeAttribute('hidden');
+    tip.hidden = false;
+    const p = (values[i] / base - 1) * 100;
+    tip.innerHTML = `<strong>${full(points[i][0])}</strong><span>${price(values[i])}</span><span class="${tone(p)}">${pct(p)} from the start</span>`;
+    tip.style.left = `${Math.min(Math.max(x(i) - tip.offsetWidth / 2, 0), w - tip.offsetWidth)}px`;
+  };
+  box.onpointerleave = () => { tip.hidden = true; cross.setAttribute('hidden', ''); at.setAttribute('hidden', ''); };
 }
 
 // Which benchmarks suit a broker: its own market's.
@@ -806,7 +974,7 @@ function eventSymbols() {
     const funds = new Set(rows.filter(r => r.kind === 'mf').map(r => baseSymbol(r.symbol)));
     c.held.forEach(l => { if (!funds.has(l.symbol)) held.add(prefix + l.symbol); });
     for (const p of c.positions.values()) {
-      if (!p.events.length || funds.has(p.symbol) || p.symbol.endsWith('-RE') || !isTicker(p.symbol.replace('.', ''))) continue;
+      if (!p.events.length || isIgnored(a, p.symbol) || funds.has(p.symbol) || p.symbol.endsWith('-RE') || !isTicker(p.symbol.replace('.', ''))) continue;
       const first = p.events.reduce((d, e) => (e.date < d ? e.date : d), '9999');
       if (first < (all.get(prefix + p.symbol) ?? '9999')) all.set(prefix + p.symbol, first);
     }
@@ -885,6 +1053,7 @@ function monthlySymbols() {
   for (const a of showMarketHistory() ? accounts() : []) {
     const c = computed(a);
     for (const line of c.lines) {
+      if (line.ignored) continue;
       const p = c.positions.get(line.symbol);
       const key = marketPrefix(a) + line.symbol;
       const code = line.mutualFund ? A.S.market.find(m => m.symbol === line.symbol)?.schemeCode : null;
@@ -1516,8 +1685,13 @@ async function homeMenu() {
   return undefined;
 }
 
+// Inactive brokers stay off the Portfolio page and the menu until you show them all.
+const showHidden = () => A.ls.get('pfShowHidden', false);
+const isListed = a => !a.hidden || showHidden();
+
 function homeView(r) {
   const list = accounts();
+  const inactive = list.filter(a => a.hidden);
   const add = `<a class="btn sm primary" href="${HOME}/add">${icon('plus')}<span>Add broker account</span></a>`;
   const body = list.length
     ? `<div class="pay-page pf-page">
@@ -1527,12 +1701,13 @@ function homeView(r) {
         <div class="status" id="pf-status">${statusLine()}</div>
         ${fxNote(list)}
         <input id="pf-restore" type="file" accept=".json,application/json" hidden>
-        <div class="rows pf-accounts">${accountGroups(list).map(g => `<div class="section-label pf-market-head"><span>${MARKET_MARK[g.id]}${g.label}</span></div>${g.items.map(a => {
+        ${inactive.length ? `<div class="pf-hidden-row"><button class="btn sm" data-act="pf-show-hidden" aria-pressed="${showHidden()}">${icon(showHidden() ? 'eyeOff' : 'eye')}<span>${showHidden() ? 'Hide inactive brokers' : `Show all brokers (${inactive.length} hidden)`}</span></button><span class="muted small">Inactive brokers still count in the totals.</span></div>` : ''}
+        <div class="rows pf-accounts">${accountGroups(list.filter(isListed)).map(g => `<div class="section-label pf-market-head"><span>${MARKET_MARK[g.id]}${g.label}</span></div>${g.items.map(a => {
           const { summary: s, held } = computed(a);
           const rupees = isUsd(a) && fxRate() ? money(s.value * fxRate()) : '';
           shown = a.currency ?? CONFIG.currency;
-          const card = `<a class="sub pf-account" href="${accountPath(a.id)}">
-            <span class="sub-main"><span class="sub-text"><span class="card-title">${MARKET_MARK[g.id]}${A.esc(a.name)}</span>
+          const card = `<a class="sub pf-account${a.hidden ? ' pf-inactive' : ''}" href="${accountPath(a.id)}">
+            <span class="sub-main"><span class="sub-text"><span class="card-title">${MARKET_MARK[g.id]}${A.esc(a.name)}${a.hidden ? ' <span class="yb-badge yb-muted">Inactive</span>' : ''}</span>
             <span class="card-meta">${A.esc(a.broker)} · ${KINDS[a.kind]} · ${A.plural(held.length, 'holding')}${rupees ? ` · ${rupees}` : ''}</span></span></span>
             <span class="pay-side"><span class="pay-amount">${money(s.value)}</span><span class="pf-delta ${tone(s.gain)}">${money(s.gain, true)} (${pct(s.gainPct)})</span>${cardChange(s)}</span>
           </a>`;
@@ -1544,7 +1719,7 @@ function homeView(r) {
     : `<div class="empty">${icon('pie')}<p>Add a broker account for your stocks, mutual funds or crypto, then load its tradebooks.</p><div class="pf-start">${backupButtons(add)}</div></div>`;
   const tools = list.length ? `${headButton('pf-refresh', 'restore', 'Refresh prices')}${moreButton('pf-home-menu', 'Portfolio options')}` : '';
   A.view.innerHTML = `${hero('Portfolio', A.plural(list.length, 'broker account'), '#/', tools)}
-    <div class="scroll">${body}</div>`;
+    <div class="scroll pf-doodle">${body}</div>`;
   bindRestore();
 }
 
@@ -2032,6 +2207,49 @@ function skipSwitch(account) {
   return `<label class="switch pf-detail" title="Leave out shares bought on top of a long-term holding and sold within a year, so the long-held shares keep their first cost"><input type="checkbox" id="pf-skip-resets"${brokerSkip() ? ' checked' : ''}><span>Leave out in-between trades</span></label>`;
 }
 
+function ignoredPanel(account) {
+  const list = account.ignoreTickers ?? [];
+  if (!list.length) return '';
+  const { positions } = computed(account);
+  return `<section class="panel"><h2>Ignored tickers · ${list.length}</h2>
+    <p class="muted small chart-note">Left out of holdings and totals, and no public data is loaded for them. Their trades, and anything already realized, are kept.</p>
+    <ul class="yb-issues">${list.map(s => { const p = positions.get(s); return `<li><b>${A.esc(s)}</b> <span class="muted small">${p ? `${qtyText(positionQty(p))} held, cost ${money(positionCost(p))}` : 'No longer held'}</span></li>`; }).join('')}</ul>
+    <div class="btn-row"><button class="btn sm" data-act="pf-edit-broker" data-id="${account.id}">${icon('edit')}<span>Edit</span></button></div></section>`;
+}
+
+// The broker's name, whether it's inactive, and the tickers to leave out.
+async function editBroker(id) {
+  const account = accountById(id);
+  const { positions, held } = computed(account);
+  const now = new Set(account.ignoreTickers ?? []);
+  const rows = [...now].map(symbol => ({ symbol, qty: positions.has(symbol) ? positionQty(positions.get(symbol)) : 0 })).concat(held.map(l => ({ symbol: l.symbol, name: l.name, qty: l.qty, unpriced: l.price == null })));
+  rows.sort((a, b) => now.has(b.symbol) - now.has(a.symbol) || !!b.unpriced - !!a.unpriced || a.symbol.localeCompare(b.symbol));
+  const answer = formDialog('Edit broker', `
+    <label class="f"><span>Name</span><input name="name" maxlength="80" required value="${A.esc(account.name)}" autocomplete="off"></label>
+    <label class="switch"><input type="checkbox" name="hidden"${account.hidden ? ' checked' : ''}><span>Inactive: hide from the Portfolio page</span></label>
+    <fieldset class="pf-ignore"><legend>Tickers to ignore</legend>
+      <p class="muted small">Ticked ones are left out of holdings and totals, and no public data is loaded for them. Untick to bring one back.</p>
+      ${rows.length > 8 ? '<input type="search" id="pf-ig-q" placeholder="Find a ticker" aria-label="Find a ticker" autocomplete="off">' : ''}
+      <div class="pf-ignore-list">${rows.map(x => `<label class="switch" data-find="${A.esc(`${x.symbol} ${x.name ?? ''}`.toLowerCase())}"><input type="checkbox" name="ig:${A.esc(x.symbol)}"${now.has(x.symbol) ? ' checked' : ''}><span>${A.esc(x.symbol)}${x.unpriced ? ' <span class="yb-badge yb-warn">No price</span>' : ''}<small class="muted">${x.name && x.name !== x.symbol ? `${A.esc(x.name)} · ` : ''}${qtyText(x.qty)} held</small></span></label>`).join('') || '<p class="muted small">Nothing is held here.</p>'}</div>
+    </fieldset>`, 'Save');
+  // Enter in the search box would otherwise save the form.
+  const q = A.$('#pf-ig-q');
+  q?.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  q?.addEventListener('input', () => A.$('#modal').querySelectorAll('[data-find]').forEach(el => { el.hidden = !el.dataset.find.includes(q.value.trim().toLowerCase()); }));
+  const v = await answer;
+  if (!v) return;
+  const ignore = Object.keys(v).filter(k => k.startsWith('ig:')).map(k => k.slice(3));
+  const back = [...now].some(s => !ignore.includes(s));
+  Object.assign(account, { name: v.name.trim() || account.name, ignoreTickers: ignore, hidden: !!v.hidden, updatedAt: Date.now() });
+  if (!ignore.length) delete account.ignoreTickers;
+  if (!v.hidden) delete account.hidden;
+  await A.persist('brokerAccounts', account);
+  invalidate();
+  A.refresh();
+  // A ticker brought back may have gone without prices for a while.
+  if (back) refreshMarket();
+}
+
 function accountView(r) {
   const account = accountById(r.id);
   const skip = brokerSkip() && account.kind !== 'crypto';
@@ -2039,10 +2257,11 @@ function accountView(r) {
   const tools = `${reconChip(account, c)}${skipSwitch(account)}<input id="pf-files" type="file" multiple accept=".xlsx,.xls,.csv" hidden>`;
   A.view.innerHTML = `
     ${hero(account.name, `${account.broker} · ${KINDS[account.kind]}${account.clientId ? ` · ${account.clientId}` : ''}`, HOME,
-      `${headButton('pf-load', 'upload', 'Load broker files')}${headButton('pf-refresh', 'restore', 'Refresh prices')}${moreButton('pf-menu', 'Account options', account.id)}`)}
+      `${headButton('pf-load', 'upload', 'Load broker files')}${headButton('pf-edit-broker', 'edit', 'Edit broker', account.id)}${headButton('pf-refresh', 'restore', 'Refresh prices')}${moreButton('pf-menu', 'Account options', account.id)}`)}
     <div class="scroll"><div class="pay-page pf-page">
       ${tickerStrip(accountMarkets(account))}
       ${holdingsBody(account, c, { tools, notes: skip && c.dropped?.length ? droppedPanel([{ account, c, rate: 1 }]) : '' })}
+      ${ignoredPanel(account)}
       ${lostPanel(account, c)}
       ${feesPanel(account, c)}
     </div></div>
@@ -4700,6 +4919,8 @@ function dataView() {
           <tbody>${rows.map(x => `<tr><th scope="row">${x.label}</th><td class="num">${x.symbols}</td><td class="num">${x.withHistory}</td><td class="num">${x.files}</td><td class="num">${months(x.first)}</td><td class="num">${months(x.last)}</td><td class="num">${x.quotedAt ? A.relDate(x.quotedAt) : '–'}</td></tr>`).join('')}</tbody>
         </table></div>
       </section>
+      ${freshnessPanel()}
+      ${missingPanel()}
       <section class="panel">
         <h2>The app's copy: files and their sources</h2>
         <p class="muted small chart-note">Scheduled jobs keep the copy in the app's own repository under <code>data/public</code>: recent months every week, and everything again each month. The tickers it covers are listed under <code>data/public/tickers</code>. Each file also names its sources inside it, and manifest.json lists them all. Files hold public prices, events and fundamentals by ticker only, with no quantities, amounts or account details; a check refuses any other field before they are saved.</p>
@@ -4782,17 +5003,118 @@ function publicFreshness() {
   const sector = market.find(m => m.symbol === SECTOR_PE_KEY);
   const repoAt = A.ls.get('pfRepoDataAt', 0);
   return [
-    { label: 'Latest prices', at: quotedAt, points: quotedAt ? market.filter(m => (m.quotedAt ?? 0) >= quotedAt - 60000 && !m.symbol.startsWith('IX:')).length : 0, limit: 1, note: 'Stocks, funds and coins' },
-    { label: 'Markets strip', at: tickersAt, points: market.filter(m => m.symbol.startsWith('IX:live:')).length, limit: 1, note: 'Loads hourly' },
-    { label: 'USD to INR rate', at: fx?.quotedAt ?? 0, points: fx ? 1 : 0, limit: 1 },
-    { label: 'Splits and dividends', at: newest(events), points: events.length, limit: 7, note: events.length ? `${A.plural(events.length, 'ticker')}, oldest loaded ${daysSince(Math.min(...events)) ? `${A.plural(daysSince(Math.min(...events)), 'day')} ago` : 'today'}` : '' },
-    { label: 'Monthly prices', at: newest(series.map(m => m.at ?? 0)), points: series.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0), limit: 7, note: `${A.plural(series.length, 'ticker')}` },
-    { label: 'Index P/E and P/B', at: nse?.quotedAt ?? 0, points: market.filter(m => /^IX:[a-z0-9]+$/.test(m.symbol) && m.f?.pe != null).length, limit: 7, note: nse?.f?.asOf ? `NSE file of ${nse.f.asOf}` : '' },
-    { label: 'Index P/E history', at: newest(pe.map(m => m.at ?? 0)), points: pe.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0), limit: 40, note: peLast ? `To ${monthText(peLast, { month: 'short', year: 'numeric' })}` : 'Loads when Metrics opens' },
-    { label: 'Sector P/Es', at: sector?.quotedAt ?? 0, points: sector ? Object.keys(sector.f ?? {}).length : 0, limit: 7 },
-    { label: 'F&O and surveillance lists', at: labelsAsOf() ? Date.parse(labelsAsOf()) : 0, points: labelCounts().fno + labelCounts().surveillance, limit: 5, note: labelsAsOf() ? `${labelCounts().fno} F&O stocks, ${labelCounts().surveillance} under surveillance` : '' },
+    { label: 'Latest prices', from: ['tradingview', 'mfapi', 'coingecko'], at: quotedAt, points: quotedAt ? market.filter(m => (m.quotedAt ?? 0) >= quotedAt - 60000 && !m.symbol.startsWith('IX:')).length : 0, limit: 1, note: 'Stocks, funds and coins' },
+    { label: 'Markets strip', from: ['tradingview', 'yahoo', 'coingecko'], at: tickersAt, points: market.filter(m => m.symbol.startsWith('IX:live:')).length, limit: 1, note: 'Loads hourly' },
+    { label: 'USD to INR rate', from: ['tradingview'], at: fx?.quotedAt ?? 0, points: fx ? 1 : 0, limit: 1 },
+    { label: 'Splits and dividends', from: ['yahoo'], at: newest(events), points: events.length, limit: 7, note: events.length ? `${A.plural(events.length, 'ticker')}, oldest loaded ${daysSince(Math.min(...events)) ? `${A.plural(daysSince(Math.min(...events)), 'day')} ago` : 'today'}` : '' },
+    { label: 'Monthly prices', from: ['yahoo', 'mfapi'], at: newest(series.map(m => m.at ?? 0)), points: series.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0), limit: 7, note: `${A.plural(series.length, 'ticker')}` },
+    { label: 'Index P/E and P/B', from: ['nseIndices'], at: nse?.quotedAt ?? 0, points: market.filter(m => /^IX:[a-z0-9]+$/.test(m.symbol) && m.f?.pe != null).length, limit: 7, note: nse?.f?.asOf ? `NSE file of ${nse.f.asOf}` : '' },
+    { label: 'Index P/E history', from: ['nseIndices'], at: newest(pe.map(m => m.at ?? 0)), points: pe.reduce((n, m) => n + Object.keys(m.months ?? {}).length, 0), limit: 40, note: peLast ? `To ${monthText(peLast, { month: 'short', year: 'numeric' })}` : 'Loads when Metrics opens' },
+    { label: 'Sector P/Es', from: ['tradingviewFundamentals'], at: sector?.quotedAt ?? 0, points: sector ? Object.keys(sector.f ?? {}).length : 0, limit: 7 },
+    { label: 'F&O and surveillance lists', from: ['nseLists'], at: labelsAsOf() ? Date.parse(labelsAsOf()) : 0, points: labelCounts().fno + labelCounts().surveillance, limit: 5, note: labelsAsOf() ? `${labelCounts().fno} F&O stocks, ${labelCounts().surveillance} under surveillance` : '' },
     ...(dataMode() === 'hybrid' ? [{ label: 'App\'s public data copy', at: repoAt, points: 0, limit: 14, note: 'Older months, refreshed weekly' }] : []),
   ];
+}
+
+// A source's portal as a link, by its plain name rather than the relay's.
+const PORTALS = { tradingview: 'TradingView', tradingviewFundamentals: 'TradingView', yahoo: 'Yahoo Finance', mfapi: 'MFapi.in (AMFI)', coingecko: 'CoinGecko', nseIndices: 'NSE', nseLists: 'NSE' };
+const portal = id => `<a href="${SOURCES[id].url}" target="_blank" rel="noopener noreferrer">${PORTALS[id]}</a>`;
+
+// Everything the app needs and doesn't have, or has only an old copy of: the type of
+// data, what it's missing for, where it comes from and what brings it in.
+function missingData() {
+  const out = [];
+  const add = (type, items, from, fix, old = false) => { const list = [...new Set(items)].sort((a, b) => a.localeCompare(b)); if (list.length) out.push({ type, items: list, from, fix, old }); };
+  const quotes = new Map(A.S.market.map(m => [m.symbol, m]));
+  const series = new Map(A.S.priceMonths.map(m => [m.symbol, m]));
+  const now = Date.now();
+  const REFRESH = 'Press Refresh on Portfolio', WEEKLY = 'Loads in the background while Portfolio is open';
+  const held = accounts().flatMap(a => computed(a).held.map(l => ({ a, l, key: marketPrefix(a) + l.symbol, rec: quotes.get(marketPrefix(a) + l.symbol) })));
+  const sourceOf = ({ a, l }) => (l.mutualFund ? 'mfapi' : a.kind === 'crypto' ? 'coingecko' : 'tradingview');
+  for (const [id, type] of [['tradingview', 'Latest price, stocks and ETFs'], ['mfapi', 'Latest NAV, mutual funds'], ['coingecko', 'Latest price, crypto']]) {
+    const mine = held.filter(h => sourceOf(h) === id);
+    add(type, mine.filter(h => h.rec?.price == null).map(h => h.l.symbol), id, `${REFRESH}. If it stays, the source doesn't know the ticker`);
+    add(type, mine.filter(h => h.rec?.price != null && now - (h.rec.quotedAt ?? 0) > 3 * 864e5).map(h => h.l.symbol), id, REFRESH, true);
+  }
+  const stocks = held.filter(h => h.l.group === 'Stocks');
+  add('Name', held.filter(h => !h.l.mutualFund && !h.l.name).map(h => h.l.symbol), 'tradingviewFundamentals', REFRESH);
+  add('Market cap', stocks.filter(h => h.l.marketCap == null).map(h => h.l.symbol), 'tradingviewFundamentals', REFRESH);
+  add('Sector and industry', stocks.filter(h => !h.l.sector || !h.l.industry).map(h => h.l.symbol), 'tradingviewFundamentals', REFRESH);
+  add('Revenue growth', stocks.filter(h => h.l.revenueGrowth == null).map(h => h.l.symbol), 'tradingviewFundamentals', 'The source has no figure, often for new listings');
+  add('Yearly EPS', stocks.filter(h => !isUsd(h.a) && !Object.keys(series.get(epsKey(h.l.symbol))?.months ?? {}).length).map(h => h.l.symbol), 'tradingviewFundamentals', REFRESH);
+  // Splits and dividends: never loaded, or known only from the app's weekly copy.
+  const traded = accounts().filter(a => a.kind === 'stock').flatMap(a => computed(a).held.filter(l => !l.mutualFund && !l.symbol.endsWith('-RE') && isTicker(l.symbol.replace('.', ''))).map(l => marketPrefix(a) + l.symbol));
+  const plainName = k => k.replace(/^(US|CR|IX):/, '');
+  const known = k => { const m = quotes.get(k); return m?.eventsAt || m?.splits?.length || m?.dividends?.length; };
+  add('Splits and dividends', traded.filter(k => !known(k)).map(plainName), 'yahoo', WEEKLY);
+  add('Splits and dividends', traded.filter(k => known(k) && now - (quotes.get(k).eventsAt ?? 0) > EVENTS_MAX_AGE).map(plainName), 'yahoo', WEEKLY, true);
+  const month = monthKey(isoDay(now));
+  const lastMonth = k => Object.keys(series.get(k)?.months ?? {}).sort().at(-1);
+  for (const [group, list] of [['indices', Object.entries(BENCHMARKS).map(([id, [name]]) => [benchmarkKey(id), name])],
+    ...(showMarketHistory() ? [['holdings', held.filter(h => !h.l.mutualFund && !h.l.symbol.endsWith('-RE')).map(h => [h.key, h.l.symbol])]] : [])]) {
+    add(`Monthly prices, ${group}`, list.filter(([k]) => !lastMonth(k)).map(x => x[1]), 'yahoo', WEEKLY);
+    add(`Monthly prices, ${group}`, list.filter(([k]) => lastMonth(k) && lastMonth(k) < month).map(x => x[1]), 'yahoo', WEEKLY, true);
+  }
+  if (showMarketHistory()) add('Monthly NAVs', held.filter(h => h.l.mutualFund && !lastMonth(h.key)).map(h => h.l.symbol), 'mfapi', WEEKLY);
+  add('Index P/E and P/B', Object.entries(NSE_INDICES).filter(([id]) => quotes.get(benchmarkKey(id))?.f?.pe == null).map(x => x[1]), 'nseIndices', REFRESH);
+  const first = accounts().filter(a => a.kind === 'stock' && !isUsd(a)).flatMap(a => [...computed(a).positions.values()].flatMap(p => p.lots)).reduce((d, l) => (l.date < d ? l.date : d), '9999').slice(0, 7);
+  const pe = series.get(peKey('nifty50'))?.months ?? {}, gaps = [];
+  for (let k = first; k < month && first !== '9999'; k = nextMonth(k)) if (!pe[k]) gaps.push(k);
+  if (gaps.length) out.push({ type: 'Month-end index P/E', items: gaps.map(k => monthText(k, { month: 'short', year: 'numeric' })), from: 'nseIndices', fix: 'Loads when Metrics opens' });
+  if (accounts().some(isUsd) && !fxRate()) add('USD to INR rate', ['USD/INR'], 'tradingview', REFRESH);
+  if (!Object.keys(quotes.get(SECTOR_PE_KEY)?.f ?? {}).length) add('Median P/E by sector', ['All sectors'], 'tradingviewFundamentals', REFRESH);
+  const lists = quotes.get(MEMBERS_KEY)?.members ?? {};
+  add('Index member lists', ['nifty50', 'next50', 'mid150'].filter(id => !lists[id]?.length).map(id => NSE_INDICES[id]), 'nseIndices', 'Loads when you group by index');
+  if (!labelsAsOf()) add('F&O and surveillance lists', ['All stocks'], 'nseLists', 'Loads when Portfolio opens');
+  else if (daysSince(labelsAsOf()) > 5) add('F&O and surveillance lists', [`List of ${day(labelsAsOf())}`], 'nseLists', 'The daily job may have failed', true);
+  for (const t of MARKET_TICKERS) {
+    const m = quotes.get(tickerKey(t.id));
+    const from = t.coin ? 'coingecko' : t.yahoo ? 'yahoo' : 'tradingview';
+    if (m?.price == null) add('Markets strip level', [t.name], from, 'Loads hourly while the strip shows');
+    else {
+      const lacking = ['5d', '1m', '6m', 'ytd', '1y'].filter(k => m.perf?.[k] == null).map(k => PERIOD_LABELS[k]);
+      if (lacking.length) add(`Markets strip change over ${lacking.join(', ')}`, [t.name], from, 'Tried again each day');
+    }
+  }
+  return out;
+}
+
+// How old each kind of public data is, and where it comes from.
+function freshnessPanel() {
+  const pub = publicFreshness().map(x => `<tr><th scope="row">${x.label}${x.note ? `<small>${A.esc(x.note)}</small>` : ''}</th>
+    <td>${x.from ? [...new Map(x.from.map(id => [PORTALS[id], portal(id)])).values()].join(', ') : 'This app'}</td><td class="num">${x.at ? A.relDate(x.at) : 'Never'}</td>${ageCell(x.at ? daysSince(x.at) : null, x.limit)}<td class="num">${x.points ? x.points.toLocaleString(CONFIG.locale) : '–'}</td></tr>`).join('');
+  return `<section class="panel">
+        <h2>Public data${info('publicData')}</h2>
+        <p class="muted small chart-note">Prices refresh every 6 hours when Portfolio opens, or with Refresh. Splits, dividends and monthly prices refresh weekly in the background${dataMode() === 'hybrid' ? ', for recent months only' : ''}.</p>
+        <div class="holdings-wrap"><table class="holdings pf-summary">
+          <thead><tr><th>Data</th><th>Source</th><th class="num">Updated</th><th class="num">Days old</th><th class="num">Data points</th></tr></thead>
+          <tbody>${pub}</tbody>
+        </table></div>
+      </section>`;
+}
+
+function missingPanel() {
+  const list = missingData().sort((a, b) => a.old - b.old);
+  const names = x => {
+    const head = x.items.slice(0, 6).map(A.esc).join(', ');
+    return x.items.length <= 6 ? head : `<details class="pf-more"><summary>${head} and ${x.items.length - 6} more</summary>${x.items.slice(6).map(A.esc).join(', ')}</details>`;
+  };
+  return `<section class="panel" id="pf-missing">
+      <h2>Missing public data${list.length ? ` · ${list.length}` : ''}</h2>
+      <p class="muted small chart-note">Public data the app needs and doesn't have, or has only an old copy of, with where each comes from.</p>
+      ${list.length ? `<div class="holdings-wrap"><table class="holdings pf-summary pf-missing">
+        <thead><tr><th>Type of data</th><th>Status</th><th class="num">Count</th><th>Missing for</th><th>Source</th><th>How it loads</th></tr></thead>
+        <tbody>${list.map(x => `<tr><th scope="row">${A.esc(x.type)}</th><td><span class="yb-badge ${x.old ? 'yb-muted' : 'yb-warn'}">${x.old ? 'Out of date' : 'Missing'}</span></td><td class="num">${x.items.length}</td><td class="pf-missing-for">${names(x)}</td>
+          <td>${portal(x.from)}</td><td class="pf-missing-for">${A.esc(x.fix)}</td></tr>`).join('')}</tbody>
+      </table></div>` : `<div class="status">${icon('check')}<span>Nothing is missing.</span></div>`}
+    ${skippedText()}
+    </section>`;
+}
+
+// Tickers ignored at a broker, for which nothing is asked of any source.
+function skippedText() {
+  const list = accounts().filter(a => a.ignoreTickers?.length);
+  return list.length ? `<p class="muted small chart-note"><strong>Skipped:</strong> ${list.map(a => `${a.ignoreTickers.map(A.esc).join(', ')} at <a href="${accountPath(a.id)}">${A.esc(a.name)}</a>`).join('; ')}. You ignored these, so no public data is loaded for them unless another broker holds them. Change it with Edit on the broker's page.</p>` : '';
 }
 
 function importsView() {
@@ -4812,8 +5134,6 @@ function importsView() {
       <td class="num">${to ? day(to) : '–'}</td>${ageCell(daysSince(to), 30)}
       <td class="num">${loaded ? `${A.relDate(loaded.at)}${loaded.estimated ? '<small>Before the timeline</small>' : ''}` : '–'}</td>${ageCell(loaded ? daysSince(loaded.at) : null, 30)}</tr>`;
   }).join('');
-  const pub = publicFreshness().map(x => `<tr><th scope="row">${x.label}${x.note ? `<small>${A.esc(x.note)}</small>` : ''}</th>
-    <td class="num">${x.at ? A.relDate(x.at) : 'Never'}</td>${ageCell(x.at ? daysSince(x.at) : null, x.limit)}<td class="num">${x.points ? x.points.toLocaleString(CONFIG.locale) : '–'}</td></tr>`).join('');
   const chip = (k, label, n) => `<button data-cat="${k}" aria-pressed="${cat === k}">${label}${n != null ? ` <span class="muted">${n}</span>` : ''}</button>`;
   A.view.innerHTML = `${hero('Data imports', A.plural(log.length, 'load') + ' on the timeline', HOME)}
     <div class="scroll"><div class="pay-page pf-page">
@@ -4823,14 +5143,6 @@ function importsView() {
         <div class="holdings-wrap"><table class="holdings pf-summary">
           <thead><tr><th>Broker</th><th class="num">Data up to</th><th class="num">Days behind</th><th class="num">Last loaded</th><th class="num">Days since</th></tr></thead>
           <tbody>${brokers || '<tr><td colspan="5" class="muted">No brokers yet</td></tr>'}</tbody>
-        </table></div>
-      </section>
-      <section class="panel">
-        <h2>Public data${info('publicData')}</h2>
-        <p class="muted small chart-note">Prices refresh every 6 hours when Portfolio opens, or with Refresh. Splits, dividends and monthly prices refresh weekly in the background${dataMode() === 'hybrid' ? ', for recent months only' : ''}.</p>
-        <div class="holdings-wrap"><table class="holdings pf-summary">
-          <thead><tr><th>Data</th><th class="num">Updated</th><th class="num">Days old</th><th class="num">Data points</th></tr></thead>
-          <tbody>${pub}</tbody>
         </table></div>
       </section>
       <section class="panel">
@@ -5239,7 +5551,7 @@ async function accountMenu(id) {
     { icon: 'check', label: 'Reconcile with the broker' },
     { icon: 'download', label: 'Export PDF' },
     { icon: 'download', label: 'Export Excel' },
-    { icon: 'edit', label: 'Rename account' },
+    { icon: 'edit', label: 'Edit name, ignored tickers and visibility' },
     { icon: 'trash', label: 'Delete account', danger: true },
   ]);
   if (pick === 0) return A.$('#pf-files')?.click();
@@ -5248,13 +5560,8 @@ async function accountMenu(id) {
   if (pick === 3) return exportPdf(id);
   if (pick === 4) return exportExcel(id);
   const k = pick == null ? null : pick - 5;
-  if (k === 0) {
-    const name = (await A.ask('Rename account', account.name))?.trim();
-    if (!name) return;
-    Object.assign(account, { name, updatedAt: Date.now() });
-    await A.persist('brokerAccounts', account);
-    A.refresh();
-  } else if (k === 1) {
+  if (k === 0) return editBroker(id);
+  if (k === 1) {
     const trades = A.S.trades.filter(t => t.accountId === id);
     if (!await A.confirmDlg(`Delete “${account.name}”?`, `Its ${A.plural(trades.length, 'trade')} and holdings file are removed from this device. This cannot be undone.`, 'Delete')) return;
     for (const t of trades) await db.del('trades', t.id);
@@ -5289,6 +5596,8 @@ export async function portfolioAction(b) {
   switch (act) {
     case 'pf-menu': return accountMenu(id);
     case 'pf-home-menu': return homeMenu();
+    case 'pf-edit-broker': return editBroker(id);
+    case 'pf-show-hidden': A.ls.set('pfShowHidden', !showHidden()); return A.refresh();
     case 'pf-load': return A.$('#pf-files')?.click();
     case 'pf-yb-clear': case 'pf-yb-auto': case 'pf-yb-apply': case 'pf-yb-undo': case 'pf-yb-undo-all': case 'pf-yb-export': case 'pf-yb-export-one': case 'pf-yb-mode': case 'pf-yb-datetol': case 'pf-yb-ignore': case 'pf-yb-unignore': return bucketsAction(b, A, bucketSources);
     case 'pf-fno-review': return reviewFnoStrategy(id);
@@ -5366,6 +5675,8 @@ export async function portfolioAction(b) {
 }
 
 export function portfolioView(r) {
+  // First, so the kept list is in place before the page draws.
+  refreshLabels();
   shown = (r.id && accountById(r.id)?.currency) || CONFIG.currency;
   mergedPage = r.page === 'consolidated';
   if (r.page === 'add') addView();
@@ -5373,6 +5684,7 @@ export function portfolioView(r) {
   else if (r.page === 'reports' || r.page === 'analysis' || r.page === 'fundamental') reportsView(r);
   else if (r.page === 'transfers') transfersView();
   else if (r.page === 'buckets') bucketsView(r, { A, hero, stat, sources: bucketSources });
+  else if (r.page === 'index') indexView(r);
   else if (r.page === 'data') dataView();
   else if (r.page === 'imports') importsView();
   else if (r.page === 'disclosure') disclosureView();
@@ -5383,7 +5695,6 @@ export function portfolioView(r) {
   else homeView(r);
   // The strip's indices load at most once an hour, whenever a page showing it opens.
   if (A.$('.pf-tickers')) refreshTickers();
-  refreshLabels();
   // The member lists feed both the Index grouping and Asset type's stock sub-groups.
   if (['index', 'asset'].includes(groupKey())) refreshMembers();
   if (!A.S.brokerAccounts.length || !firstVisit) return;

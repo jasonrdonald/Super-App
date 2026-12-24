@@ -198,14 +198,14 @@ export async function sectorPes() {
 // Nifty Midcap 150, so it comes from Yahoo's daily chart, and its INR coin pairs are
 // stale, so coins come from CoinGecko like held coins do.
 export const MARKET_TICKERS = [
-  { id: 'nifty50', name: 'Nifty 50', market: 'in', tv: ['india', 'NSE:NIFTY'] },
-  { id: 'next50', name: 'Nifty Next 50', market: 'in', tv: ['india', 'NSE:NIFTYJR'] },
-  { id: 'mid150', name: 'Nifty Midcap 150', short: 'Midcap 150', market: 'in', yahoo: 'NIFTYMIDCAP150.NS', yahooAll: ['NIFTYMIDCAP150.NS', 'index'] },
-  { id: 'sp500', name: 'S&P 500', market: 'us', tv: ['america', 'SP:SPX'] },
-  { id: 'nasdaq100', name: 'Nasdaq 100', market: 'us', tv: ['america', 'NASDAQ:NDX'] },
-  { id: 'btcinr', name: 'BTC/INR', market: 'crypto', coin: 'bitcoin', yahooAll: ['BTC', 'crypto'] },
-  { id: 'ethinr', name: 'ETH/INR', market: 'crypto', coin: 'ethereum', yahooAll: ['ETH', 'crypto'] },
-  { id: 'goldinr', name: 'Gold futures, MCX, ₹ per 10 g', short: 'Gold Fut (10g)', market: 'gold', tv: ['futures', 'MCX:GOLD1!'] },
+  { id: 'nifty50', name: 'Nifty 50', market: 'in', tv: ['india', 'NSE:NIFTY'], chart: '^NSEI' },
+  { id: 'next50', name: 'Nifty Next 50', market: 'in', tv: ['india', 'NSE:NIFTYJR'], chart: '^NSMIDCP' },
+  { id: 'mid150', name: 'Nifty Midcap 150', short: 'Midcap 150', market: 'in', yahoo: 'NIFTYMIDCAP150.NS', yahooAll: ['NIFTYMIDCAP150.NS', 'index'], chart: 'NIFTYMIDCAP150.NS' },
+  { id: 'sp500', name: 'S&P 500', market: 'us', tv: ['america', 'SP:SPX'], chart: '^GSPC' },
+  { id: 'nasdaq100', name: 'Nasdaq 100', market: 'us', tv: ['america', 'NASDAQ:NDX'], chart: '^NDX' },
+  { id: 'btcinr', name: 'BTC/INR', market: 'crypto', coin: 'bitcoin', yahooAll: ['BTC', 'crypto'], chart: 'BTC-INR' },
+  { id: 'ethinr', name: 'ETH/INR', market: 'crypto', coin: 'ethereum', yahooAll: ['ETH', 'crypto'], chart: 'ETH-INR' },
+  { id: 'goldinr', name: 'Gold futures, MCX, ₹ per 10 g', short: 'Gold Fut (10g)', market: 'gold', tv: ['futures', 'MCX:GOLD1!'], chart: 'GC=F', inRupees: true },
 ];
 
 // When each stock exchange trades, in minutes of its own day. Crypto never closes and
@@ -356,6 +356,46 @@ async function yahooChart(ticker, from, query) {
     }
   }
   throw lastError;
+}
+
+/* ---------- price history for the index graphs ---------- */
+
+// What each download covers: days back, a little over what a graph shows so that the
+// price before its start is there too, and the gap between points.
+export const HISTORY_SPANS = { '1d': [6, '5m'], '5d': [14, '15m'], '1y': [400, '1d'], '5y': [1850, '1wk'] };
+const GRAMS_PER_OUNCE = 31.1034768;
+
+async function closes(symbol, span) {
+  const [days, interval] = HISTORY_SPANS[span];
+  const r = await yahooChart(symbol, Date.now() - days * 864e5, `interval=${interval}`);
+  const list = r?.indicators?.quote?.[0]?.close ?? [];
+  const points = (r?.timestamp ?? []).map((t, i) => [t, list[i]]).filter(p => p[1] != null);
+  if (points.length < 2) throw new Error('No price history');
+  // The newest day is often blank in daily and weekly history, but the last trade comes
+  // with it: it updates the last point, or adds one when it belongs to a later one.
+  const { regularMarketPrice: price, regularMarketTime: at } = r.meta ?? {};
+  const last = points.at(-1);
+  const width = { '5m': 300, '15m': 900, '1d': 86400, '1wk': 7 * 86400 }[interval];
+  if (price > 0 && at > last[0]) {
+    if (at - last[0] < width) last[1] = price;
+    else points.push([at, price]);
+  }
+  return { points, zone: r.meta?.exchangeTimezoneName ?? 'UTC' };
+}
+
+// A markets-strip ticker's prices as [seconds, price], oldest first. MCX has no free
+// history, so gold is the US contract per 10 grams at that moment's dollar rate; the
+// caller scales it to the MCX price.
+export async function tickerHistory(t, span) {
+  const main = await closes(t.chart, span);
+  const digits = p => Number(p.toPrecision(8));
+  if (!t.inRupees) return { zone: main.zone, points: main.points.map(([at, p]) => [at, digits(p)]) };
+  const fx = (await closes('INR=X', span)).points;
+  let i = 0;
+  return { zone: main.zone, points: main.points.map(([at, p]) => {
+    while (i + 1 < fx.length && fx[i + 1][0] <= at) i++;
+    return [at, digits(p * fx[i][1] / GRAMS_PER_OUNCE * 10)];
+  }) };
 }
 
 // Yahoo writes share classes with a dash, as in BRK-B.
