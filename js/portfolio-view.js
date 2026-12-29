@@ -2374,7 +2374,8 @@ function disclosureView() {
 
 /* ---------- reports ---------- */
 
-const R = { broker: 'all', year: 'all' };
+// Dividends keep their own year, which starts on the current one (null until picked).
+const R = { broker: 'all', year: 'all', otherYear: 'all', dividendYear: null, dividendBroker: 'all' };
 const ANALYSIS = { goals: 'Milestones', metrics: 'Metrics' };
 const FUNDAMENTAL = { rating: 'Ratings', lifecycle: 'Life cycle', lcrank: 'Life cycle ranks' };
 // Reports, Portfolio analysis and Fundamental analysis share one page, each with its tabs.
@@ -2387,6 +2388,7 @@ const REPORTS = { timeline: 'Timeline', performance: 'Performance', dividends: '
 
 // Indian financial years run April to March, named by the year they start.
 const fyStart = date => Number(date.slice(0, 4)) - (date.slice(5, 7) < '04' ? 1 : 0);
+const fyNow = () => new Date().getFullYear() - (new Date().getMonth() < 3 ? 1 : 0);
 const fyName = y => `FY${y}-${String(y + 1).slice(2)}`;
 const monthKey = date => date.slice(0, 7);
 const monthText = (key, opts) => A.fmt(new Date(`${key}-01T00:00:00`), opts);
@@ -2396,19 +2398,20 @@ const nextMonth = key => {
 };
 
 // Each broker's positions, with a rate to bring its money into what's on screen.
-function reportBrokers() {
-  const list = accounts().filter(a => R.broker === 'all' || a.id === R.broker);
-  shown = R.broker !== 'all' && list[0]?.currency === 'USD' ? 'USD' : CONFIG.currency;
+function reportBrokers(pick = R.broker) {
+  const list = accounts().filter(a => pick === 'all' || a.id === pick);
+  shown = pick !== 'all' && list[0]?.currency === 'USD' ? 'USD' : CONFIG.currency;
   return list.map(a => ({ account: a, c: computed(a), rate: shown === CONFIG.currency && isUsd(a) ? fxRate() ?? 0 : 1 }));
 }
 
 // With no years, the report covers all time and has no year or detail choices.
-function reportFilters(years, extra = '') {
+// A report with broker tabs leaves out the broker choice.
+function reportFilters(years, extra = '', brokerPick = true) {
   const year = years?.includes(Number(R.year)) ? R.year : 'all';
   R.year = year;
   return `<div class="pf-sort pf-filters">
-    <label for="r-broker">Broker</label>
-    <select class="select" id="r-broker"><option value="all">All brokers</option>${accounts().map(a => `<option value="${a.id}"${a.id === R.broker ? ' selected' : ''}>${A.esc(a.name)}</option>`).join('')}</select>
+    ${brokerPick ? `<label for="r-broker">Broker</label>
+    <select class="select" id="r-broker"><option value="all">All brokers</option>${accounts().map(a => `<option value="${a.id}"${a.id === R.broker ? ' selected' : ''}>${A.esc(a.name)}</option>`).join('')}</select>` : ''}
     ${years ? `<label for="r-year">Year</label>
     <select class="select" id="r-year"><option value="all">All years</option>${years.map(y => `<option value="${y}"${String(y) === String(year) ? ' selected' : ''}>${fyName(y)}</option>`).join('')}</select>` : ''}
     <span class="pf-checks">${extra}${years ? `<label class="switch pf-detail"><input type="checkbox" id="r-detail"${detailed() ? ' checked' : ''}><span>Detailed report</span></label>` : ''}</span>
@@ -2416,7 +2419,8 @@ function reportFilters(years, extra = '') {
 }
 
 const detailed = () => A.ls.get('pfReportDetail', false);
-const payersOnly = () => A.ls.get('pfPayersOnly', false);
+// Stocks that paid nothing stay out of the dividend grids until asked for.
+const showQuiet = () => A.ls.get('pfDivNonPayers', false);
 
 const inYear = date => R.year === 'all' || fyStart(date) === Number(R.year);
 
@@ -2449,67 +2453,106 @@ function monthBars(amounts) {
 }
 
 function dividendReport() {
-  const brokers = reportBrokers();
-  const all = brokers.flatMap(({ account, c, rate }) => [...c.positions.values()].flatMap(p => p.dividendEvents.map(d => ({ ...d, amount: d.amount * rate, symbol: p.symbol, account }))));
-  const years = [...new Set(all.map(d => fyStart(d.date)))].sort((a, b) => b - a);
-  const filters = reportFilters(years, `<label class="switch pf-detail"><input type="checkbox" id="r-payers"${payersOnly() ? ' checked' : ''}><span>Paying stocks only</span></label>`);
-  const rows = all.filter(d => inYear(d.date));
-  const total = rows.reduce((n, d) => n + d.amount, 0);
+  // This year is always a choice, even before its first dividend.
+  const paidDates = new Map(accounts().map(a => [a, [...computed(a).positions.values()].flatMap(p => p.dividendEvents.map(d => d.date))]));
+  const years = [...new Set([fyNow(), ...[...paidDates.values()].flat().map(fyStart)])].sort((a, b) => b - a);
+  const filters = reportFilters(years, `<label class="switch pf-detail"><input type="checkbox" id="r-quiet"${showQuiet() ? ' checked' : ''}><span>Show non-paying stocks</span></label>`, false);
+  // A tab for each broker with a dividend in the period, after Overall.
+  const paying = accounts().filter(a => paidDates.get(a).some(inYear));
+  const pick = paying.some(a => a.id === R.dividendBroker) ? R.dividendBroker : 'all';
+  const tabBar = paying.length ? `<div class="seg pf-assets pf-tabs" role="tablist" aria-label="Broker">${[{ id: 'all', name: 'Overall' }, ...paying].map(a => `<button role="tab" data-div-broker="${a.id}" aria-pressed="${a.id === pick}" aria-selected="${a.id === pick}">${A.esc(a.name)}</button>`).join('')}</div>` : '';
+  const brokers = reportBrokers(pick);
   const today = new Date().toISOString().slice(0, 10);
   const yearEnd = `${Number(R.year) + 1}-03-31`;
   const end = R.year === 'all' || yearEnd > today ? today : yearEnd;
   const byMonth = new Map();
-  rows.forEach(d => byMonth.set(monthKey(d.date), (byMonth.get(monthKey(d.date)) ?? 0) + d.amount));
+  // One row a stock, adding up every broker on show. Brokers holding the same stock
+  // are paid by the same dividend, so payments count its dates, not what each received.
   const byStock = new Map();
-  for (const d of rows) {
-    const key = `${d.account.id}:${d.symbol}`;
-    const row = byStock.get(key) ?? { symbol: d.symbol, account: d.account, amount: 0, count: 0 };
-    row.amount += d.amount;
-    row.count++;
-    if (d.date > (row.last ?? '')) row.last = d.date;
-    byStock.set(key, row);
+  let total = 0, heldAtEnd = 0;
+  for (const { account, c, rate } of brokers) {
+    const groups = new Map(c.lines.map(l => [l.symbol, l.group]));
+    for (const p of c.positions.values()) {
+      const held = costHeldAt(p, end) * rate;
+      heldAtEnd += held;
+      const paid = p.dividendEvents.filter(d => inYear(d.date));
+      // Of those that didn't pay, only stocks and stock ETFs count, as the rest mostly pay nothing.
+      if (!paid.length && !(held > 0 && ASSETS.equity.groups.includes(groups.get(p.symbol)))) continue;
+      const key = marketPrefix(account) + p.symbol;
+      const row = byStock.get(key) ?? { symbol: p.symbol, account, type: typeLabel(groups.get(p.symbol) ?? 'Stocks', isUsd(account)), best: -1, amount: 0, dates: new Set(), base: 0, soldBase: 0 };
+      byStock.set(key, row);
+      let amount = 0;
+      for (const d of paid) {
+        amount += d.amount * rate;
+        row.dates.add(d.date);
+        byMonth.set(monthKey(d.date), (byMonth.get(monthKey(d.date)) ?? 0) + d.amount * rate);
+      }
+      row.amount += amount;
+      total += amount;
+      // The row opens the stock at the broker that received the most.
+      if (amount > row.best) Object.assign(row, { best: amount, account });
+      // What was invested by the period's end. Shares sold before then still earned
+      // their dividends, so they count at what was held when they last paid.
+      const last = paid.reduce((x, d) => (d.date > x ? d.date : x), '');
+      const sold = !held && last ? costHeldAt(p, last) * rate : 0;
+      row.base += held + sold;
+      row.soldBase += sold;
+    }
   }
-  // What was invested in a stock by the period's end. One sold before then still
-  // earned its dividends, so it counts at what was held when it last paid.
-  const baseOf = row => {
-    const { c, rate } = brokers.find(b => b.account === row.account);
-    const p = c.positions.get(row.symbol);
-    if (!p) return 0;
-    return (costHeldAt(p, end) || (row.last ? costHeldAt(p, row.last) : 0)) * rate;
-  };
-  const payers = [...byStock.values()];
-  // What was held at the period's end. Only stocks and stock ETFs count, as the rest mostly pay nothing.
-  const stocks = brokers.flatMap(({ account, c }) => c.lines
-    .filter(l => ASSETS.equity.groups.includes(l.group) && costHeldAt(c.positions.get(l.symbol), end) > 0)
-    .map(l => ({ symbol: l.symbol, account, amount: 0, count: 0 })));
-  const quiet = stocks.filter(s => !byStock.has(`${s.account.id}:${s.symbol}`));
-  const payingCost = payers.reduce((n, p) => n + baseOf(p), 0);
-  const heldAtEnd = brokers.reduce((n, { c, rate }) => n + [...c.positions.values()].reduce((m, p) => m + costHeldAt(p, end) * rate, 0), 0);
+  const stocks = [...byStock.values()];
+  const payers = stocks.filter(x => x.dates.size);
+  const quiet = stocks.filter(x => !x.dates.size);
+  const payments = payers.reduce((n, x) => n + x.dates.size, 0);
+  const payingCost = payers.reduce((n, x) => n + x.base, 0);
   // Payers sold before the end count in the overall base too, so it covers the same dividends.
-  const allCost = heldAtEnd + payers.reduce((n, p) => {
-    const { c } = brokers.find(b => b.account === p.account);
-    return n + (costHeldAt(c.positions.get(p.symbol), end) ? 0 : baseOf(p));
-  }, 0);
+  const allCost = heldAtEnd + payers.reduce((n, x) => n + x.soldBase, 0);
   const yieldText = (amount, base) => (base ? `${(amount / base * 100).toFixed(2)}%` : '–');
-  const list = [...payers, ...(payersOnly() ? [] : quiet)].sort((a, b) => b.amount - a.amount);
+  const list = [...payers, ...(showQuiet() ? quiet : [])].sort((a, b) => b.amount - a.amount);
+  syncMembers();
+  const payCount = rows => rows.reduce((n, x) => n + x.dates.size, 0);
+  const sums = rows => {
+    const amount = rows.reduce((n, x) => n + x.amount, 0);
+    return `<td class="num">${payCount(rows)}</td><td class="num">${money(amount)}</td><td class="num">${yieldText(amount, rows.reduce((n, x) => n + x.base, 0))}</td>`;
+  };
+  const tickerRow = row => `<tr><td><a class="pf-link" href="${accountPath(row.account.id)}/h/${encodeURIComponent(row.symbol)}">${A.esc(row.symbol)}</a>${stockChips(row.account, row.symbol)}</td><td class="num">${row.dates.size}</td><td class="num">${money(row.amount)}</td><td class="num">${yieldText(row.amount, row.base)}</td></tr>`;
+  // Indian stocks sit under their Nifty index, each headed by its own totals. With
+  // no index lists loaded they'd all fall in one group, so they stay a plain list.
+  const indexRows = rows => {
+    const band = x => bandOf('index', { symbol: x.symbol, group: 'Stocks' });
+    const names = orderBands('index', new Set(rows.map(band)));
+    if (names.length < 2) return rows.map(tickerRow).join('');
+    return names.map(name => {
+      const list = rows.filter(x => band(x) === name);
+      return `<tr class="pf-div-index"><th scope="rowgroup">${A.esc(name)} <span class="muted">· ${list.length}</span></th>${sums(list)}</tr>${list.map(tickerRow).join('')}`;
+    }).join('');
+  };
+  // A grid for each market's stocks, and one for each other type of asset.
+  const grids = TYPE_ORDER.filter(t => list.some(x => x.type === t)).map(type => {
+    const rows = list.filter(x => x.type === type);
+    const paid = rows.filter(x => x.dates.size);
+    const count = stocks.filter(x => x.type === type).length;
+    const title = type === 'Stocks' ? 'Indian stocks' : type === 'ETFs' ? 'Indian ETFs' : type;
+    return `<section class="panel"><h2>${title}</h2>
+      <p class="muted small chart-note">${paid.length === count ? `${count} paid` : `${paid.length} of ${count} paid`}</p>
+      <div class="holdings-wrap"><table class="holdings lots pf-div-grid">
+      <thead><tr><th>Ticker</th><th class="num">Payments</th><th class="num">Dividends</th><th class="num">Yield at cost</th></tr></thead>
+      <tbody>${type === 'Stocks' ? indexRows(rows) : rows.map(tickerRow).join('')}</tbody>
+      <tfoot><tr><td>Total</td>${sums(rows)}</tr></tfoot>
+    </table></div></section>`;
+  }).join('');
   return `${filters}
+    ${tabBar}
     <div class="stats">
-      ${stat(`Total dividends${info('dividends')}`, money(total), A.plural(rows.length, 'payment'))}
+      ${stat(`Total dividends${info('dividends')}`, money(total), A.plural(payments, 'payment'))}
       ${stat(`Yield at cost: paying / overall${info('yieldOnCost')}`, `${yieldText(total, payingCost)} / ${yieldText(total, allCost)}`, R.year === 'all' ? 'All years together' : 'For this year')}
       ${stat('Stocks that paid / total stocks', `${payers.length} / ${payers.length + quiet.length}`, `Held by ${day(end)}, plus any sold that paid`)}
-      ${payersOnly()
-        ? stat('Cumulative invested in payers', money(payingCost), `To ${day(end)}, base for the paying yield`)
-        : stat('Cumulative invested', money(allCost), `To ${day(end)}, base for the overall yield`)}
+      ${showQuiet()
+        ? stat('Cumulative invested', money(allCost), `To ${day(end)}, base for the overall yield`)
+        : stat('Cumulative invested in payers', money(payingCost), `To ${day(end)}, base for the paying yield`)}
     </div>
     ${monthBars(byMonth)}
-    ${!list.length ? `<div class="empty">${icon('file')}<p>No dividends for this selection.</p></div>` : !detailed() ? '' : `<section class="panel"><h2>By stock</h2><div class="holdings-wrap"><table class="holdings lots">
-      <thead><tr><th>Stock</th><th>Broker</th><th class="num">Payments</th><th class="num">Dividends</th><th class="num">Yield at cost</th></tr></thead>
-      <tbody>${list.map(row => {
-        const base = baseOf(row);
-        return `<tr><td><a class="pf-link" href="${accountPath(row.account.id)}/h/${encodeURIComponent(row.symbol)}">${A.esc(row.symbol)}</a>${stockChips(row.account, row.symbol)}</td><td>${A.esc(row.account.name)}</td><td class="num">${row.count}</td><td class="num">${money(row.amount)}</td><td class="num">${base ? `${(row.amount / base * 100).toFixed(2)}%` : '–'}</td></tr>`;
-      }).join('')}</tbody>
-    </table></div></section>`}
-    <p class="muted small">Before tax. Worked out from Yahoo Finance dividend history and what you held on each ex-date, so it may differ slightly from what reached your bank. Yield is on the cumulative amount invested up to the end of the selected period, net of shares sold by then.</p>`;
+    ${!list.length ? `<div class="empty">${icon('file')}<p>No dividends for this selection.</p></div>` : !detailed() ? '' : grids}
+    <p class="muted small">${pick === 'all' ? 'Payments are the times a stock paid in the period, counted once when more than one broker holds it. ' : ''}Before tax. Worked out from Yahoo Finance dividend history and what you held on each ex-date, so it may differ slightly from what reached your bank. Yield is on the cumulative amount invested up to the end of the selected period, net of shares sold by then.</p>`;
 }
 
 /* ---------- F&O ---------- */
@@ -4787,6 +4830,8 @@ function reportsView(r) {
   const page = REPORT_PAGES[r.page] ?? REPORT_PAGES.reports;
   const tabs = page.tabs ?? REPORTS;
   const tab = tabs[r.tab] ? r.tab : page.first;
+  const yearKey = tab === 'dividends' ? 'dividendYear' : 'otherYear';
+  R.year = R[yearKey] ?? String(fyNow());
   const goals = tab === 'goals' ? goalsPage() : null;
   const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : tab === 'lifecycle' ? lifecycleReport() : tab === 'lcrank' ? lcRankReport() : dividendReport();
   A.view.innerHTML = `
@@ -4867,11 +4912,12 @@ function reportsView(r) {
     A.view.querySelectorAll('.pf-chart').forEach(drawChart);
   }));
   A.$('#r-broker')?.addEventListener('change', e => { R.broker = e.target.value; reportsView(r); });
-  A.$('#r-year')?.addEventListener('change', e => { R.year = e.target.value; reportsView(r); });
+  A.view.querySelectorAll('[data-div-broker]').forEach(b => b.addEventListener('click', () => inPlace(() => { R.dividendBroker = b.dataset.divBroker; })));
+  A.$('#r-year')?.addEventListener('change', e => { R[yearKey] = e.target.value; reportsView(r); });
   A.$('#r-detail')?.addEventListener('change', e => { A.ls.set('pfReportDetail', e.target.checked); reportsView(r); });
   A.$('#r-perf')?.addEventListener('change', e => { A.ls.set('pfPerfGroup', e.target.value); reportsView(r); });
   A.view.querySelectorAll('[data-perf-tab]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfPerfTab', b.dataset.perfTab); reportsView(r); }));
-  A.$('#r-payers')?.addEventListener('change', e => { A.ls.set('pfPayersOnly', e.target.checked); reportsView(r); });
+  A.$('#r-quiet')?.addEventListener('change', e => inPlace(() => A.ls.set('pfDivNonPayers', e.target.checked)));
   A.$('#r-skip-resets')?.addEventListener('change', e => { A.ls.set('pfPerfSkipResets', e.target.checked); reportsView(r); });
   A.$('#r-fno-view')?.addEventListener('change', e => { A.ls.set('pfFnoView', e.target.value); reportsView(r); });
   A.$('#r-fno-show')?.addEventListener('change', e => inPlace(() => A.ls.set('pfFnoShow', e.target.value)));
