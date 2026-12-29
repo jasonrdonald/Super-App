@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION when shipping changes so clients update.
-const VERSION = 'v1.66.0';
+const VERSION = 'v1.66.1';
 const CACHE = `notes-${VERSION}`;
 const ASSETS = [
   './',
@@ -53,8 +53,10 @@ const ASSETS = [
   'icons/apple-touch-icon.png',
 ];
 
+// Straight from the server: the browser may still hold the last version's files for
+// some minutes, and a new version must not be filled with those.
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(url => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -75,7 +77,8 @@ self.addEventListener('fetch', e => {
   e.respondWith(caches.open(CACHE).then(async cache => {
     const cached = await cache.match(req, { ignoreSearch: true })
       || (req.mode === 'navigate' ? await cache.match('index.html') : undefined);
-    const network = fetch(req)
+    // Asks the server whether the file changed (a page load can't take that option).
+    const network = (req.mode === 'navigate' ? fetch(req) : fetch(req, { cache: 'no-cache' }))
       .then(res => { if (res.ok) cache.put(req, res.clone()); return res; })
       .catch(() => cached);
     if (cached) { e.waitUntil(network); return cached; }

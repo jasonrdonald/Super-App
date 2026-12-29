@@ -1540,3 +1540,11 @@ a.pf-ticker:hover, a.pf-ticker:focus-visible { border-color: var(--mk); }
 .pf-tax-form { display: grid; gap: 14px; max-height: 58vh; overflow-y: auto; padding-right: 4px; }
 .pf-tax-form fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .pf-tax-form legend { padding: 0 0 6px; font-weight: 650; font-size: .9rem; }
+/* Reports: a dropdown in place of the tabs where they don't all fit */
+.pf-tab-pick { display: none; flex: none; align-items: center; gap: 8px; margin: 2px 16px 10px; }
+.pf-tab-pick label { color: var(--muted); font-size: .84rem; }
+@media (max-width: 1240px) {
+  .pf-tab-pick { display: flex; }
+  .seg.tabs.pf-many { display: none; }
+}
+@media print { .pf-tab-pick { display: none; } }

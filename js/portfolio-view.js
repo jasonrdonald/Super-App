@@ -5177,12 +5177,16 @@ function reportsView(r) {
   R.year = R[yearKey] ?? String(fyNow());
   const goals = tab === 'goals' ? goalsPage() : null;
   const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'tax' ? taxReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : tab === 'lifecycle' ? lifecycleReport() : tab === 'lcrank' ? lcRankReport() : dividendReport();
+  // More tabs than a narrow screen can show become a dropdown there.
+  const many = Object.keys(tabs).length > 5;
   A.view.innerHTML = `
     ${hero(page.title, tabs[tab], HOME)}
-    ${Object.keys(tabs).length > 1 ? `<div class="seg tabs" role="group" aria-label="${page.title}">
+    ${many ? `<div class="pf-tab-pick"><label for="r-tab">Report</label><select class="select" id="r-tab">${Object.entries(tabs).map(([k, label]) => `<option value="${k}"${k === tab ? ' selected' : ''}>${label}</option>`).join('')}</select></div>` : ''}
+    ${Object.keys(tabs).length > 1 ? `<div class="seg tabs${many ? ' pf-many' : ''}" role="group" aria-label="${page.title}">
       ${Object.entries(tabs).map(([k, label]) => `<a href="${HOME}/${r.page in REPORT_PAGES ? r.page : 'reports'}/${k}"${k === tab ? ' aria-current="page"' : ''}><span>${label}</span></a>`).join('')}
     </div>` : ''}
     <div class="scroll"><div class="pay-page pf-page">${body}</div></div>`;
+  A.$('#r-tab')?.addEventListener('change', e => A.go(`${HOME}/${r.page in REPORT_PAGES ? r.page : 'reports'}/${e.target.value}`));
   // A long chart opens on the latest months.
   const bars = A.$('.months.long');
   if (bars) bars.scrollLeft = bars.scrollWidth;

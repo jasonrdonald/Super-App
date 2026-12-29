@@ -1371,7 +1371,15 @@ function registerSW() {
     if (hadController) toast('App updated', { label: 'Reload', fn: () => location.reload() });
     hadController = true;
   });
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    // An installed app can stay open for days, so coming back to it checks for a new version.
+    let checked = Date.now();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || Date.now() - checked < 10 * 60000) return;
+      checked = Date.now();
+      reg.update().catch(() => {});
+    });
+  }).catch(() => {});
 }
 
 /* ---------- start ---------- */
