@@ -235,6 +235,17 @@ export function accountSummary(statements) {
   };
 }
 
+// Interest still to come between two dates that no credit covers yet: each day's
+// balance, or the last one known, at the latest credit's rate.
+export function interestAhead(summary, from, to) {
+  const t = summary.timeline;
+  const till = t.interest.at(-1)?.till;
+  if (!summary.latestRate) return 0;
+  let sum = 0;
+  for (let d = till && till >= from ? addDays(till, 1) : from; d <= to; d = addDays(d, 1)) sum += Math.max(0, balanceOn(t, d) ?? 0);
+  return sum * summary.latestRate / 100 / 365;
+}
+
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const fin = v => (Number.isFinite(v) ? v : null);

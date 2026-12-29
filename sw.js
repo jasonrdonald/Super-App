@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION when shipping changes so clients update.
-const VERSION = 'v1.65.6';
+const VERSION = 'v1.66.0';
 const CACHE = `notes-${VERSION}`;
 const ASSETS = [
   './',
@@ -17,6 +17,7 @@ const ASSETS = [
   'js/portfolio.js',
   'js/portfolio-import.js',
   'js/fno.js',
+  'js/tax.js',
   'js/tickers.js',
   'js/ratings.js',
   'js/stock-labels.js',

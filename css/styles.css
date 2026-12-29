@@ -1528,3 +1528,15 @@ a.pf-ticker:hover, a.pf-ticker:focus-visible { border-color: var(--mk); }
   .pf-div-grid th:nth-child(2) { width: 20%; }
   .pf-div-grid th:nth-child(4) { width: 17%; }
 }
+/* Income tax forecast */
+.pf-tax-note { display: flex; gap: 8px; margin: 0; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 12px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); font-size: .86rem; }
+.pf-tax-note .i { flex: none; width: 17px; height: 17px; margin-top: 1px; color: var(--accent); }
+.pf-tax-table td:first-child, .pf-tax-name { white-space: normal; min-width: 130px; }
+.pf-tax-table td, .pf-tax-table th { padding-inline: 7px; }
+.pf-tax-table td small { display: block; color: var(--muted); font-size: .74rem; }
+.pf-tax-picked td { background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 650; }
+.pf-tax-by { display: flex; flex: 1 1 260px; align-items: center; gap: 8px; }
+.pf-tax-filters .select { flex: 1 0 auto; min-width: 118px; }
+.pf-tax-form { display: grid; gap: 14px; max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+.pf-tax-form fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.pf-tax-form legend { padding: 0 0 6px; font-weight: 650; font-size: .9rem; }

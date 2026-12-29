@@ -2,7 +2,7 @@
 
 This document describes how SuperApp is built: the principles behind it, how the code is laid out, where data lives, how data comes in and goes out, and the conventions to follow when changing it. The [README](../README.md) describes what the app does for the person using it. This document covers how it works.
 
-Version described: **1.65.6**.
+Version described: **1.66.0**.
 
 ---
 
@@ -106,6 +106,7 @@ js/
   xlsx-write.js          Writes styled .xlsx workbooks (stored zip)
   portfolio-import.js    Broker files → trades/holdings (columns found by heading)
   fno.js                 F&O contracts: symbol parsing, P&L statements, per-contract P&L, legs, strategy detection and capital estimates
+  tax.js                 Income tax estimate: slabs, special rates, set-off, rebate, surcharge, advance tax dates
   stock-labels.js        F&O and surveillance lists and their chips
   tickers.js             Company name → ticker matching
   market.js              All public market-data fetches

@@ -18,6 +18,8 @@ import { SOURCES, DATA_POINTS, BACKUP_FILES, BACKUP_CONTENTS, BACKUP_LEAVES_OUT,
 import { bucketsView, bucketsAction } from './buckets-view.js';
 import { reconcileBuckets, rowBrokers, bucketByBroker, LEFT_OUT } from './yahoo.js';
 import { STAGES, STAGE_KEYS, FACTORS, FACTOR_KEYS, METRIC_LABELS, SECTOR_LENSES, LENS_KEYS, settingsWith, lensOf, levelIn, lifecycleScore } from './lifecycle.js';
+import { accountSummary, interestAhead } from './bank.js';
+import { TAX_YEARS, SAVINGS_EXEMPT, LTCG_EXEMPT, ADVANCE_TAX_FROM, REGIMES, HEADS, HEAD_KEYS, incomeTax, marketTax, instalments, gainHead, slabBands, slabAt } from './tax.js';
 import { GROUPINGS, setIndexMembers, bandOf, orderBands, RATING_SCALES, momentumRating, growthRating, valuationRating, profitabilityRating, verdictRating } from './ratings.js';
 
 const KINDS = { stock: 'Stocks', mf: 'Mutual funds', crypto: 'Crypto' };
@@ -2465,8 +2467,8 @@ function disclosureView() {
 
 /* ---------- reports ---------- */
 
-// Dividends keep their own year, which starts on the current one (null until picked).
-const R = { broker: 'all', year: 'all', otherYear: 'all', dividendYear: null, dividendBroker: 'all' };
+// Dividends and Income tax keep their own year, starting on the current one (null until picked).
+const R = { broker: 'all', year: 'all', otherYear: 'all', dividendYear: null, dividendBroker: 'all', taxYear: null };
 const ANALYSIS = { goals: 'Milestones', metrics: 'Metrics' };
 const FUNDAMENTAL = { rating: 'Ratings', lifecycle: 'Life cycle', lcrank: 'Life cycle ranks' };
 // Reports, Portfolio analysis and Fundamental analysis share one page, each with its tabs.
@@ -2475,7 +2477,7 @@ const REPORT_PAGES = {
   analysis: { title: 'Portfolio analysis', tabs: ANALYSIS, first: 'goals' },
   fundamental: { title: 'Fundamental analysis', tabs: FUNDAMENTAL, first: 'rating' },
 };
-const REPORTS = { timeline: 'Timeline', performance: 'Performance', dividends: 'Dividends', gains: 'Capital gains', resets: 'Cost resets', fno: 'F&O P&L', earn: 'Crypto earnings', fees: 'Fees' };
+const REPORTS = { timeline: 'Timeline', performance: 'Performance', dividends: 'Dividends', gains: 'Capital gains', tax: 'Income tax', resets: 'Cost resets', fno: 'F&O P&L', earn: 'Crypto earnings', fees: 'Fees' };
 
 // Indian financial years run April to March, named by the year they start.
 const fyStart = date => Number(date.slice(0, 4)) - (date.slice(5, 7) < '04' ? 1 : 0);
@@ -2896,6 +2898,256 @@ function fnoReport() {
       <tbody>${shown.sort((a, b) => b.last.localeCompare(a.last)).map(c => `<tr>${contractCell(c)}<td>${KIND_LABEL[c.kind]}${c.strike ? ` ${c.strike}` : ''}</td><td>${c.expiry ? day(c.expiry) : '–'}</td><td class="num">${c.boughtQty ? `${qtyText(c.boughtQty)} @ ${avg(c.bought, c.boughtQty)}` : '–'}</td><td class="num">${c.soldQty ? `${qtyText(c.soldQty)} @ ${avg(c.sold, c.soldQty)}` : '–'}</td>${signedCell(inSel(c))}<td>${c.status}</td></tr>`).join('')}</tbody>
     </table></div></details>` : ''}
     <p class="muted small">Where a Zerodha Tax P&L covers the period, its tradewise exits are used as they are, with each trade's charges; otherwise each contract's buys and sells are matched first in, first out, long or short. The profit counts on the day a position closes. A position still open after expiry takes its result from the P&L statement covering that expiry; without one, an option is taken to have expired worthless and a future waits for its settlement price. Charges come only from the P&L statements. F&O is usually taxed as business income, so check with your tax statement before filing.</p>`;
+}
+
+/* ---------- income tax ---------- */
+
+// What the app can't know (your salary, tax already paid and so on), kept by year on
+// this device alone and never in a backup or the code.
+const TAX_FIELDS = [
+  ['Other income this year', [['salary', 'Salary, before the standard deduction'], ['other', 'Rent and other income, without bank interest'], ['deductions', 'Deductions, old regime only (80C, 80D, HRA…)']]],
+  ['Bank interest this year', [['fd', 'Fixed deposit interest, before TDS'], ['savings', 'Savings interest from accounts not loaded in Bank accounts']]],
+  ['Still expected before the year ends', [['addFno', 'F&O profit or loss', true], ['addShort', 'Short-term gain on shares', true], ['addLong', 'Long-term gain on shares', true]]],
+  ['Tax already paid for the year', [['tds', 'Deducted at source (TDS), including on deposits'], ['advance', 'Advance tax']]],
+  ['Losses brought forward from filed returns', [['pastShort', 'Short-term capital loss'], ['pastLong', 'Long-term capital loss'], ['pastFno', 'F&O loss'], ['pastIntraday', 'Intraday loss']]],
+];
+const taxInputs = y => A.ls.get('pfTax', {})[y] ?? {};
+const taxRegime = () => (A.ls.get('pfTaxRegime', 'new') === 'old' ? 'old' : 'new');
+// The slab picked for a rough estimate, by the income it starts from; null works the
+// tax out from the income entered.
+const taxBand = regime => { const from = A.ls.get('pfTaxSlab', null); return Number.isFinite(from) ? slabAt(from, regime) : null; };
+const lakhs = v => (v >= 1e7 ? `${v / 1e7} crore` : `${v / 1e5}`);
+const bandText = b => (b.to === Infinity ? `above ₹${lakhs(b.from)} lakh` : `₹${lakhs(b.from)}–${lakhs(b.to)} lakh`);
+const rateText = r => `${Math.round(r * 100)}%`;
+
+async function editTaxInputs(y) {
+  const now = taxInputs(y);
+  const v = await formDialog(`Your figures for ${fyName(y)}`, `
+    <p class="muted small">In rupees, for the whole year. Kept only on this device, and not in backups.</p>
+    <div class="pf-tax-form">${TAX_FIELDS.map(([title, fields]) => `<fieldset><legend>${title}</legend>${fields.map(([k, label, signed]) => `<label class="f"><span>${label}</span><input name="${k}" inputmode="${signed ? 'text' : 'decimal'}" autocomplete="off" placeholder="0" value="${now[k] || ''}"></label>`).join('')}</fieldset>`).join('')}</div>`, 'Save');
+  if (!v) return;
+  const clean = {};
+  for (const [, fields] of TAX_FIELDS) {
+    for (const [k, label, signed] of fields) {
+      const n = Number(String(v[k] ?? '').replace(/[,₹\s]/g, '').replace('−', '-') || 0);
+      if (!Number.isFinite(n) || (!signed && n < 0)) return A.toast(`${label}: enter a number${signed ? '' : ', without a minus'}. Nothing was saved.`);
+      if (n) clean[k] = n;
+    }
+  }
+  A.ls.set('pfTax', { ...A.ls.get('pfTax', {}), [y]: clean });
+  A.refresh();
+}
+
+// The year's market and bank income by tax head, in rupees: what's in so far, what's expected
+// by 31 March, and what selling every holding today would add.
+function taxSources(y) {
+  const today = new Date().toISOString().slice(0, 10);
+  const yearEnd = `${y + 1}-03-31`;
+  const blank = () => Object.fromEntries(HEAD_KEYS.map(k => [k, 0]));
+  const soFar = blank(), expected = blank(), held = blank();
+  const payers = new Map(), coinSales = new Map();
+  let usDividends = 0, usExpected = 0, noRate = false;
+  const inFy = date => fyStart(date) === y;
+  for (const { account, c, rate } of reportBrokers('all')) {
+    const us = isUsd(account), crypto = account.kind === 'crypto';
+    if (us && !rate) noRate = true;
+    const market = marketFor(account);
+    const lines = new Map(c.lines.map(l => [l.symbol, l]));
+    for (const p of c.positions.values()) {
+      const line = lines.get(p.symbol);
+      const kind = { us, crypto, group: line?.group, mutualFund: line?.mutualFund, name: `${p.symbol} ${line?.name ?? ''}` };
+      for (const s of p.realized) {
+        if (!inFy(s.sellDate)) continue;
+        const gain = s.qty * (s.price - s.cost) * rate;
+        const head = gainHead(s, kind);
+        if (head !== 'crypto') { soFar[head] += gain; continue; }
+        const key = `${account.id}:${p.symbol}:${s.sellDate}`;
+        coinSales.set(key, (coinSales.get(key) ?? 0) + gain);
+      }
+      for (const d of p.dividendEvents) {
+        if (!inFy(d.date)) continue;
+        soFar.dividends += d.amount * rate;
+        if (us) usDividends += d.amount * rate;
+      }
+      if (!line || !(line.qty > EPS) || line.ignored) continue;
+      // Each dividend of the past year is taken to be paid again a year on.
+      for (const d of market.find(m => m.symbol === p.symbol)?.dividends ?? []) {
+        const again = `${Number(d.date.slice(0, 4)) + 1}${d.date.slice(4)}`;
+        if (!(again > today && again <= yearEnd)) continue;
+        const amount = d.amount * line.qty * rate;
+        expected.dividends += amount;
+        if (us) usExpected += amount;
+        const row = payers.get(marketPrefix(account) + p.symbol) ?? { symbol: p.symbol, account, amount: 0, dates: new Set() };
+        row.amount += amount;
+        row.dates.add(again);
+        payers.set(marketPrefix(account) + p.symbol, row);
+      }
+      if (line.price == null) continue;
+      let coin = 0;
+      for (const l of p.lots) {
+        const gain = l.qty * (line.price - l.price) * rate;
+        const head = gainHead({ buyDate: l.date, sellDate: today }, kind);
+        if (head === 'crypto') coin += gain; else held[head] += gain;
+      }
+      held.crypto += Math.max(0, coin);
+    }
+    if (crypto) {
+      for (const e of A.S.earnContracts.filter(x => x.accountId === account.id && inFy(x.maturity))) {
+        const worth = e.earned * (lines.get(e.coin)?.price ?? 0) * rate;
+        if (e.status === 'Active' && e.maturity > today) expected.cryptoInterest += worth; else soFar.cryptoInterest += worth;
+      }
+    }
+  }
+  // A coin sold at a loss can't lower the tax on another, so only gains count.
+  soFar.crypto = [...coinSales.values()].reduce((n, v) => n + Math.max(0, v), 0);
+  const sheets = outerStatements(A.S.fnoStatements).filter(s => inFy(s.from));
+  const events = fnoContracts(A.S.fnoTrades, outerStatements(A.S.fnoStatements)).flatMap(c => c.events).filter(e => inFy(e.date));
+  const charges = sheets.reduce((n, s) => n + s.charges, 0);
+  soFar.fno = (events.length ? events.reduce((n, e) => n + e.amount, 0) : sheets.reduce((n, s) => n + s.realized, 0)) - charges;
+  const chargesTo = sheets.map(s => s.to).sort().at(-1) ?? null;
+  const uncharged = events.filter(e => !chargesTo || e.date > chargesTo).length;
+  // Savings interest goes by the day it's credited, as on the Interest income page.
+  const yearStart = `${y}-04-01`;
+  const banks = A.S.bankAccounts.map(a => ({ a, st: A.S.bankStatements.filter(s => s.accountId === a.id) })).filter(b => b.st.length).map(({ a, st }) => {
+    const s = accountSummary(st);
+    return {
+      a, rate: s.latestRate, from: s.timeline.from, to: s.timeline.to,
+      soFar: s.years.find(v => v.fy === y)?.interest ?? 0,
+      ahead: yearEnd < today ? 0 : interestAhead(s, yearStart, yearEnd),
+      gap: s.timeline.from > yearStart || (yearEnd < today && s.timeline.to < yearEnd),
+    };
+  });
+  soFar.savings = banks.reduce((n, b) => n + b.soFar, 0);
+  expected.savings = banks.reduce((n, b) => n + b.ahead, 0);
+  return { soFar, expected, held, banks, payers: [...payers.values()], usDividends, usExpected, noRate, chargesTo, uncharged, today, yearEnd };
+}
+
+function taxReport() {
+  const years = [fyNow(), fyNow() - 1].filter(y => y >= TAX_YEARS.first);
+  const y = years.includes(Number(R.year)) ? Number(R.year) : years[0];
+  R.year = String(y);
+  const regime = taxRegime();
+  const mine = taxInputs(y);
+  const x = taxSources(y);
+  const over = x.yearEnd < x.today;
+  // Entered for the whole year, so they count as so far once it's over.
+  for (const k of ['fd', 'savings']) (over ? x.soFar : x.expected)[k] += mine[k] ?? 0;
+  const extra = { fno: mine.addFno ?? 0, stcg: mine.addShort ?? 0, ltcg: mine.addLong ?? 0 };
+  const ahead = k => x.expected[k] + (over ? 0 : extra[k] ?? 0);
+  const year = Object.fromEntries(HEAD_KEYS.map(k => [k, x.soFar[k] + ahead(k)]));
+  const band = taxBand(regime);
+  const input = {
+    ...year, ...(band ? { band } : { salary: mine.salary, other: mine.other, deductions: mine.deductions }), usDividends: x.usDividends + x.usExpected,
+    past: { short: mine.pastShort, long: mine.pastLong, fno: mine.pastFno, intraday: mine.pastIntraday },
+  };
+  const m = marketTax(input, regime);
+  const other = regime === 'new' ? 'old' : 'new';
+  const otherTotal = band ? 0 : incomeTax(input, other).total;
+  const paid = (mine.tds ?? 0) + (mine.advance ?? 0);
+  const left = m.all.total - paid;
+  const marketIncome = HEAD_KEYS.reduce((n, k) => n + year[k], 0);
+  const told = mine.salary || mine.other;
+  const filters = `<div class="pf-sort pf-filters pf-tax-filters">
+    <label for="r-year">Year</label><select class="select" id="r-year">${years.map(v => `<option value="${v}"${v === y ? ' selected' : ''}>${fyName(v)}</option>`).join('')}</select>
+    <label for="r-tax-regime">Regime</label><select class="select" id="r-tax-regime">${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}"${k === regime ? ' selected' : ''}>${r.label}</option>`).join('')}</select>
+    <span class="pf-tax-by"><label for="r-tax-slab">Tax by</label><select class="select" id="r-tax-slab"><option value="">Income you enter</option><optgroup label="Rough estimate by slab">${slabBands(regime).map(b => `<option value="${b.from}"${band?.from === b.from ? ' selected' : ''}>${rateText(b.rate)} slab (${bandText(b)})</option>`).join('')}</optgroup></select></span>
+    <span class="pf-checks"><button class="btn sm${told || band ? '' : ' primary'}" data-act="pf-tax-edit" data-id="${y}">${icon('edit')}<span>Your income and tax paid</span></button>
+    <label class="switch pf-detail"><input type="checkbox" id="r-detail"${detailed() ? ' checked' : ''}><span>Detailed report</span></label></span>
+  </div>`;
+
+  const shownHeads = HEAD_KEYS.filter(k => Math.abs(x.soFar[k]) > 0.5 || Math.abs(ahead(k)) > 0.5);
+  const cell = v => `<td class="num ${v < -0.5 ? 'down' : ''}">${Math.abs(v) > 0.5 ? money(v) : '–'}</td>`;
+  // What's taxed shows only when set-off makes it differ from the year's income.
+  const cut = shownHeads.some(k => Math.abs(m.all.taxable[k] - year[k]) > 0.5);
+  const heads = `<section class="panel"><h2>By type of income</h2>
+    ${cut || year.ltcg > 0 ? `<p class="muted small chart-note">${cut ? 'Taxed is what\'s left after losses are set off. ' : ''}${year.ltcg > 0 ? `The first ${money(LTCG_EXEMPT)} of long-term gains on shares and equity funds is free of tax.` : ''}</p>` : ''}
+    ${!shownHeads.length ? '<p class="muted">No market or bank income for this year yet.</p>' : `<div class="holdings-wrap"><table class="holdings lots pf-tax-table">
+    <thead><tr><th>Income</th><th class="num">So far</th>${over ? '' : '<th class="num">Expected</th><th class="num">Full year</th>'}${cut ? '<th class="num">Taxed</th>' : ''}<th class="num">Tax added</th></tr></thead>
+    <tbody>${shownHeads.map(k => `<tr><td>${HEADS[k].label}<small>${HEADS[k].rate === 'Slab' ? (band ? (band.rebated ? 'Covered by the rebate' : `At ${rateText(band.rate)}`) : 'At your slab rate') : `At ${HEADS[k].rate}`}</small></td>${cell(x.soFar[k])}${over ? '' : cell(ahead(k)) + cell(year[k])}${cut ? cell(m.all.taxable[k]) : ''}${cell(m.byHead[k])}</tr>`).join('')}</tbody>
+    <tfoot>${m.all.credit > 0.5 ? `<tr><td>Credit for US tax held back</td><td></td>${over ? '' : '<td></td><td></td>'}${cut ? '<td></td>' : ''}${cell(-m.all.credit)}</tr>` : ''}
+    <tr><td>Total</td>${cell(HEAD_KEYS.reduce((n, k) => n + x.soFar[k], 0))}${over ? '' : cell(HEAD_KEYS.reduce((n, k) => n + ahead(k), 0)) + cell(marketIncome)}${cut ? cell(HEAD_KEYS.reduce((n, k) => n + m.all.taxable[k], 0)) : ''}${cell(m.total)}</tr></tfoot>
+    </table></div>`}</section>`;
+
+  // Advance tax: what should have been paid by each date, for the forecast as it stands.
+  // A rough estimate leaves out tax paid, which may be for a salary it doesn't know.
+  const due = m.all.total - (band ? 0 : mine.tds ?? 0);
+  const prepaid = band ? 0 : mine.advance ?? 0;
+  const dates = instalments(y);
+  const next = dates.find(([d]) => d >= x.today)?.[0];
+  const advance = over ? '' : `<section class="panel"><h2>Advance tax</h2>
+    ${due < ADVANCE_TAX_FROM ? `<p class="muted">None due on this forecast: it applies when the tax left after TDS is ${money(ADVANCE_TAX_FROM)} or more.</p>` : `
+    <p class="muted small chart-note">${band ? `Shares of ${money(due)}, the tax on this income alone, before any tax you've paid.` : `Shares of ${money(due)}, the forecast tax after TDS. You've entered ${money(prepaid)} paid.`}</p>
+    <div class="holdings-wrap"><table class="holdings lots">
+    <thead><tr><th>Due by</th><th class="num">Share so far</th><th class="num">Total due by then</th>${band ? '' : '<th class="num">Still to pay</th>'}</tr></thead>
+    <tbody>${dates.map(([d, share]) => `<tr><td>${day(d)}${d === next ? ' <span class="yb-badge yb-warn">Next</span>' : d < x.today ? ' <span class="yb-badge yb-muted">Passed</span>' : ''}</td><td class="num">${share * 100}%</td><td class="num">${money(due * share)}</td>${band ? '' : `<td class="num">${money(Math.max(0, due * share - prepaid))}</td>`}</tr>`).join('')}</tbody>
+    </table></div>
+    <p class="muted small">Paying late or short adds interest of about 1% a month. Tax on a gain or dividend that came after a date can wait for the next one without interest.</p>`}</section>`;
+
+  // Selling everything today, on top of the forecast.
+  const heldKeys = ['stcg', 'stcgSlab', 'ltcg', 'ltcgOther', 'crypto'].filter(k => Math.abs(x.held[k]) > 0.5);
+  const sold = { ...input };
+  heldKeys.forEach(k => { sold[k] += x.held[k]; });
+  const soldTax = incomeTax(sold, regime).total - m.all.total;
+  const room = Math.max(0, LTCG_EXEMPT - Math.max(0, m.all.taxable.ltcg));
+  const holdings = over || !heldKeys.length ? '' : `<section class="panel"><h2>If you sold every holding today</h2>
+    <div class="stats">
+      ${stat('Extra tax', money(soldTax), 'On top of the forecast')}
+      ${stat('Tax-free long-term gain left', money(room), `Of ${money(LTCG_EXEMPT)} for the year, on shares and equity funds`)}
+    </div>
+    <div class="holdings-wrap"><table class="holdings lots">
+    <thead><tr><th>Unrealized</th><th>Rate</th><th class="num">Gain or loss</th></tr></thead>
+    <tbody>${heldKeys.map(k => `<tr><td class="pf-tax-name">${HEADS[k].label}</td><td>${HEADS[k].rate}</td>${signedCell(x.held[k])}</tr>`).join('')}</tbody>
+    </table></div></section>`;
+
+  const carry = [['short', 'Short-term capital loss', 8], ['long', 'Long-term capital loss', 8], ['fno', 'F&O loss', 8], ['intraday', 'Intraday loss', 4]].filter(([k]) => m.all.carry[k] > 0.5);
+  const carried = !carry.length ? '' : `<section class="panel"><h2>Losses to carry forward</h2>
+    <p class="muted small chart-note">Only if you file the return by its due date.</p>
+    <div class="holdings-wrap"><table class="holdings lots"><thead><tr><th>Loss</th><th>Can be used for</th><th class="num">Amount</th></tr></thead>
+    <tbody>${carry.map(([k, label, n]) => `<tr><td>${label}</td><td>${n} years</td><td class="num">${money(m.all.carry[k])}</td></tr>`).join('')}</tbody></table></div></section>`;
+
+  const bankRows = x.banks.filter(b => b.soFar > 0.5 || b.ahead > 0.5);
+  const interest = !detailed() || !bankRows.length ? '' : `<section class="panel"><h2>Savings interest by account</h2>
+    <p class="muted small chart-note">${over ? 'Interest credited in the year.' : `Expected is the interest from the last credit to ${day(x.yearEnd)}, on the statement's balances and then its closing one, at the latest rate earned.`}</p>
+    <div class="holdings-wrap"><table class="holdings lots"><thead><tr><th>Account</th><th class="num">So far</th>${over ? '' : '<th class="num">Expected</th><th class="num">Rate</th>'}<th class="num">Loaded to</th></tr></thead>
+    <tbody>${bankRows.map(b => `<tr><td><a class="pf-link" href="#/s/banks/a/${b.a.id}">${A.esc(b.a.name)}</a></td>${cell(b.soFar)}${over ? '' : `${cell(b.ahead)}<td class="num">${b.rate == null ? '–' : `${b.rate.toFixed(2)}%`}</td>`}<td class="num">${day(b.to)}</td></tr>`).join('')}</tbody></table></div></section>`;
+
+  const payerRows = x.payers.sort((a, b) => b.amount - a.amount);
+  const upcoming = !detailed() || over || !payerRows.length ? '' : `<section class="panel"><h2>Dividends expected by ${day(x.yearEnd)}</h2>
+    <p class="muted small chart-note">Last year's dividends on these dates, on what you hold now. None of them is promised.</p>
+    <div class="holdings-wrap"><table class="holdings lots pf-div-grid"><thead><tr><th>Ticker</th><th class="num">Payments</th><th class="num">Amount</th><th class="num">From</th></tr></thead>
+    <tbody>${payerRows.map(p => `<tr><td><a class="pf-link" href="${accountPath(p.account.id)}/h/${encodeURIComponent(p.symbol)}">${A.esc(p.symbol)}</a></td><td class="num">${p.dates.size}</td><td class="num">${money(p.amount)}</td><td class="num">${A.fmt(new Date(`${[...p.dates].sort()[0]}T00:00:00`), { day: 'numeric', month: 'short' })}</td></tr>`).join('')}</tbody></table></div></section>`;
+
+  // The same income at every slab, to compare.
+  const slabTable = !band ? '' : `<section class="panel"><h2>At each slab</h2>
+    <p class="muted small chart-note">Tax on the same market and bank income, by your total income for the year after deductions.</p>
+    <div class="holdings-wrap"><table class="holdings lots"><thead><tr><th>Total income</th><th class="num">Slab rate</th><th class="num">Tax on this income</th></tr></thead>
+    <tbody>${slabBands(regime).map(b => `<tr${b.from === band.from ? ' class="pf-tax-picked"' : ''}><td>${bandText(b).replace(/^a/, 'A')}</td><td class="num">${rateText(b.rate)}</td><td class="num">${money(incomeTax({ ...input, band: b }, regime).total)}</td></tr>`).join('')}</tbody></table></div></section>`;
+  const special = m.all.parts.stcg + m.all.parts.ltcg + m.all.parts.ltcgOther + m.all.parts.crypto;
+  const ways = band ? `
+      ${stat(`Tax at the ${rateText(band.rate)} slab`, money(m.total - special), band.rebated ? 'The rebate covers it' : 'On dividends, interest, trading and other slab income')}
+      ${stat('Tax at special rates', money(special), special > 0.5 ? 'On capital gains and crypto' : 'No taxable gains on shares or crypto')}
+      ${stat('Left after tax', money(marketIncome - m.total), marketIncome > 0 ? `${(m.total / marketIncome * 100).toFixed(1)}% goes in tax` : '')}` : `
+      ${stat('Tax on all income', money(m.all.total), `Includes ${money(m.base.total)} on your other income`)}
+      ${stat(left < -0.5 ? 'Refund due' : 'Left to pay', money(Math.abs(left)), paid ? `After ${money(paid)} paid` : 'No tax paid entered')}
+      ${stat(`In the ${REGIMES[other].label.toLowerCase()}`, money(otherTotal), Math.abs(otherTotal - m.all.total) < 1 ? 'The same' : `${money(Math.abs(otherTotal - m.all.total))} ${otherTotal > m.all.total ? 'more' : 'less'} on all income`)}`;
+
+  const notes = [
+    band && `A rough estimate for a yearly income ${band.to === Infinity ? "" : "of "}${bandText(band)}, taxing this income at ${rateText(band.rate)} plus cess. Your salary, deductions and tax paid aren't used.${band.rebated ? ` Within ₹${lakhs(REGIMES[regime].rebate.upTo)} lakh the rebate cancels tax at slab rates, so only gains at special rates are taxed.` : ''}`,
+    !band && !told && 'Without your salary or other income, the tax-free slabs and the rebate cover most of this, so the real tax is probably higher. Add them with “Your income and tax paid”, or pick your slab under “Tax by” for a rough estimate.',
+    m.all.doubt > 0.5 && `Your slab income is within the ${money(REGIMES.new.rebate.upTo)} rebate limit, but your total income with capital gains and crypto is over it. Sources differ on which one counts. This uses slab income; if all income counts, the tax is up to ${money(m.all.doubt)} more.`,
+    !mine.fd && 'Fixed deposit interest isn\'t in your bank statements as such. If you have deposits, add the year\'s interest with “Your income and tax paid”; it\'s taxed each year, even when paid at maturity.',
+    x.banks.some(b => b.gap) && `The statements loaded don't cover all of ${fyName(y)} for ${x.banks.filter(b => b.gap).map(b => A.esc(b.a.name)).join(', ')}, so some savings interest may be missing.`,
+    x.noRate && 'US figures are left out until the dollar rate loads.',
+    x.uncharged > 0 && `F&O charges are known ${x.chargesTo ? `only to ${day(x.chargesTo)}` : 'for none of it'}, so ${A.plural(x.uncharged, 'later exit')} count before charges. Load a newer Tax P&L to include them.`,
+    y > TAX_YEARS.last && `This uses the rates of ${fyName(TAX_YEARS.last)}, as the app doesn't have this year's yet.`,
+  ].filter(Boolean);
+  return `${filters}
+    ${notes.map(n => `<p class="pf-tax-note">${icon('info')}<span>${n}</span></p>`).join('')}
+    <div class="stats">
+      ${stat(`Tax on market and bank income${info('incomeTax')}`, money(m.total), m.total < -0.5 ? 'Losses lower your other tax' : `On ${money(marketIncome)}${over ? '' : ' forecast for the year'}`)}${ways}
+    </div>
+    ${heads}${slabTable}${advance}${holdings}${carried}${interest}${upcoming}
+    <p class="muted small">An estimate to plan with, not tax advice or a return. It takes you as a resident under 60, and includes ${band ? '4% cess but no surcharge, which starts above ₹50 lakh' : 'surcharge and 4% cess'}. Capital gains leave out brokerage, which would lower them a little, and the higher cost allowed for shares held since before February 2018. US figures use today's dollar rate and take 25% as held back on US dividends. Crypto interest is valued at today's price and taxed at slab rates. In the old regime, the first ${money(SAVINGS_EXEMPT)} of savings interest is taken off for you. Expected dividends repeat last year's, and expected savings interest keeps the latest balance and rate; other income is only what's booked or what you enter. Check with a tax adviser before paying or filing.</p>`;
 }
 
 // Over 12 months is long term, or over 24 for shares held abroad.
@@ -4921,10 +5173,10 @@ function reportsView(r) {
   const page = REPORT_PAGES[r.page] ?? REPORT_PAGES.reports;
   const tabs = page.tabs ?? REPORTS;
   const tab = tabs[r.tab] ? r.tab : page.first;
-  const yearKey = tab === 'dividends' ? 'dividendYear' : 'otherYear';
+  const yearKey = tab === 'dividends' ? 'dividendYear' : tab === 'tax' ? 'taxYear' : 'otherYear';
   R.year = R[yearKey] ?? String(fyNow());
   const goals = tab === 'goals' ? goalsPage() : null;
-  const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : tab === 'lifecycle' ? lifecycleReport() : tab === 'lcrank' ? lcRankReport() : dividendReport();
+  const body = goals ? goals.page() : tab === 'gains' ? gainsReport() : tab === 'tax' ? taxReport() : tab === 'resets' ? resetsReport() : tab === 'fno' ? fnoReport() : tab === 'earn' ? earnReport() : tab === 'fees' ? feesReport() : tab === 'timeline' ? timelineReport() : tab === 'performance' ? performanceReport() : tab === 'metrics' ? metricsReport() : tab === 'rating' ? ratingReport() : tab === 'lifecycle' ? lifecycleReport() : tab === 'lcrank' ? lcRankReport() : dividendReport();
   A.view.innerHTML = `
     ${hero(page.title, tabs[tab], HOME)}
     ${Object.keys(tabs).length > 1 ? `<div class="seg tabs" role="group" aria-label="${page.title}">
@@ -5005,6 +5257,8 @@ function reportsView(r) {
   A.$('#r-broker')?.addEventListener('change', e => { R.broker = e.target.value; reportsView(r); });
   A.view.querySelectorAll('[data-div-broker]').forEach(b => b.addEventListener('click', () => inPlace(() => { R.dividendBroker = b.dataset.divBroker; })));
   A.$('#r-year')?.addEventListener('change', e => { R[yearKey] = e.target.value; reportsView(r); });
+  A.$('#r-tax-slab')?.addEventListener('change', e => inPlace(() => A.ls.set('pfTaxSlab', e.target.value === '' ? null : Number(e.target.value))));
+  A.$('#r-tax-regime')?.addEventListener('change', e => inPlace(() => A.ls.set('pfTaxRegime', e.target.value)));
   A.$('#r-detail')?.addEventListener('change', e => { A.ls.set('pfReportDetail', e.target.checked); reportsView(r); });
   A.$('#r-perf')?.addEventListener('change', e => { A.ls.set('pfPerfGroup', e.target.value); reportsView(r); });
   A.view.querySelectorAll('[data-perf-tab]').forEach(b => b.addEventListener('click', () => { A.ls.set('pfPerfTab', b.dataset.perfTab); reportsView(r); }));
@@ -5772,6 +6026,7 @@ export async function portfolioAction(b) {
       A.markDirty();
       invalidate();
       return A.refresh();
+    case 'pf-tax-edit': return editTaxInputs(Number(id));
     case 'pf-fees':
       R.broker = id;
       return A.go(`${HOME}/reports/fees`);
