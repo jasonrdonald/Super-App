@@ -753,7 +753,96 @@ function showMarketStatus() {
   }
 }
 
+// The strip rolls until it's clicked, tapped or swiped, then stays put for swiping by
+// hand until Play. Rolling is an animation and paused is a plain scroller, so the
+// place carries over between them, and through redraws, which used to start it over.
+const mq = { held: false, pos: 0, where: null };
+const keepMarquee = () => { if (mq.where) mq.pos = mq.where(); };
+function mountMarquee() {
+  const box = A.$('.pf-marquee');
+  const button = A.$('#pf-mq');
+  if (!box || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const track = box.firstElementChild;
+  const width = () => track.firstElementChild.getBoundingClientRect().width;
+  if (!width()) return;
+  // A phone shows only about three cards at once, so it rolls faster there.
+  const time = width() / (innerWidth < 600 ? 32 : 14) * 1000;
+  box.style.setProperty('--mq-time', `${time}ms`);
+  const anim = () => track.getAnimations()[0];
+  mq.where = () => {
+    if (!box.isConnected) return mq.pos;
+    return mq.held ? box.scrollLeft % width() : ((anim()?.currentTime ?? 0) % time) / time * width();
+  };
+  // Kept near the middle of the two sets, so there's a full round of cards either way.
+  const centre = pos => {
+    const x = pos % width();
+    const to = x < width() / 2 ? x + width() : x;
+    if (Math.abs(box.scrollLeft - to) > 1) box.scrollLeft = to;
+  };
+  const show = () => {
+    box.classList.toggle('is-held', mq.held);
+    if (mq.held) centre(mq.pos);
+    else {
+      box.scrollLeft = 0;
+      const a = anim();
+      if (a) a.currentTime = mq.pos / width() * time;
+    }
+    const label = mq.held ? 'Play the strip' : 'Pause the strip';
+    button.innerHTML = icon(mq.held ? 'play' : 'pause');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+  };
+  const set = held => {
+    if (mq.held === held) return;
+    mq.pos = mq.where();
+    mq.held = held;
+    show();
+  };
+  show();
+  button.addEventListener('click', () => set(!mq.held));
+
+  // The tap or click that pauses it doesn't also open a graph; the next one does.
+  let touch = null, pausedByTouch = false, idle;
+  box.addEventListener('touchstart', e => {
+    pausedByTouch = !mq.held;
+    set(true);
+    touch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }, { passive: true });
+  const lift = e => {
+    const t = e.changedTouches[0];
+    const start = touch;
+    touch = null;
+    // Scrolling the page past the strip isn't meant to stop it.
+    const dx = Math.abs(t.clientX - start.x), dy = Math.abs(t.clientY - start.y);
+    if (pausedByTouch && dy > 10 && dy > dx) set(false);
+  };
+  box.addEventListener('touchend', lift, { passive: true });
+  box.addEventListener('touchcancel', lift, { passive: true });
+  box.addEventListener('click', e => {
+    // Enter on a focused card, or opening one in a new tab, goes straight through.
+    if (!e.detail || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (!mq.held) set(true);
+    else if (!pausedByTouch) return;
+    pausedByTouch = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  box.addEventListener('wheel', e => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) set(true); }, { passive: true });
+  box.addEventListener('focusin', e => {
+    if (mq.held || !e.target.matches(':focus-visible')) return;
+    set(true);
+    e.target.scrollIntoView({ block: 'nearest', inline: 'center' });
+  });
+  box.addEventListener('scroll', () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => { if (mq.held && !touch && box.isConnected) centre(box.scrollLeft); }, 250);
+  }, { passive: true });
+  // Leaving the page gives no warning, so the place is noted as it rolls.
+  const note = setInterval(() => (box.isConnected ? keepMarquee() : clearInterval(note)), 1000);
+}
+
 function tickerStrip(markets) {
+  keepMarquee();
   const k = changePeriod();
   const list = MARKET_TICKERS.filter(x => !markets || markets.includes(x.market));
   if (!list.length) return '';
@@ -771,8 +860,8 @@ function tickerStrip(markets) {
   // Each market in its own row, under its name when more than one shows.
   const groups = TICKER_GROUPS.map(g => ({ ...g, items: list.filter(x => x.market === g.id) })).filter(g => g.items.length);
   // Each row rolls as a marquee: the cards twice over, so the loop is seamless,
-  // the copy hidden from screen readers. It pauses under the pointer or focus,
-  // and stands still when you ask for reduced motion.
+  // the copy hidden from screen readers. A click, tap or swipe pauses it (see
+  // mountMarquee), and it stands still when you ask for reduced motion.
   // A short row repeats its cards until a set is wide enough to fill the screen,
   // and the time grows with the set, so every row rolls at the same pace.
   const marquee = items => {
@@ -781,7 +870,7 @@ function tickerStrip(markets) {
     const times = Math.max(1, Math.ceil(16 / items.length));
     const extra = one.replace(/<a class="pf-ticker\b/g, '<a aria-hidden="true" tabindex="-1" class="pf-ticker');
     const set = one + extra.repeat(times - 1);
-    return `<div class="pf-ticker-row pf-marquee" style="--mq-time:${items.length * times * 9}s"><div class="pf-marquee-track">
+    return `<div class="pf-ticker-row pf-marquee"><div class="pf-marquee-track">
       <div class="pf-marquee-set">${set}</div><div class="pf-marquee-set" aria-hidden="true">${extra.repeat(times)}</div></div></div>`;
   };
   // All markets roll together in one marquee, India first, then US, crypto and gold.
@@ -791,7 +880,7 @@ function tickerStrip(markets) {
   const title = groups.length === 1 ? groups[0].label : 'Markets';
   const span = k === 'all' ? 'All, since launch' : PERIOD_LABELS[k];
   return `<section class="pf-tickers" aria-label="${title}">
-    <div class="pf-tickers-head"><h2 class="small-head">${title}${info('tickers')}</h2><span class="muted small">${span} · ${at ? `updated ${A.relDate(at)}, hourly` : 'loads hourly'}</span></div>
+    <div class="pf-tickers-head"><h2 class="small-head">${title}${info('tickers')}${groups.length > 1 ? '<button class="icon-btn sm" id="pf-mq"></button>' : ''}</h2><span class="muted small">${span} · ${at ? `updated ${A.relDate(at)}, hourly` : 'loads hourly'}</span></div>
     ${rows}
   </section>`;
 }
@@ -1721,6 +1810,7 @@ function homeView(r) {
   A.view.innerHTML = `${hero('Portfolio', A.plural(list.length, 'broker account'), '#/', tools)}
     <div class="scroll pf-doodle">${body}</div>`;
   bindRestore();
+  mountMarquee();
 }
 
 /* ---------- add account ---------- */
@@ -2267,6 +2357,7 @@ function accountView(r) {
     </div></div>
     <a class="fab" href="${accountPath(account.id)}/trade" aria-label="Add transaction">${icon('plus')}</a>`;
   bindHoldings(() => holdingsTable(account, computed(account, skip)), () => accountView(r));
+  mountMarquee();
   A.$('#pf-skip-resets')?.addEventListener('change', e => {
     A.ls.set('pfBrokerSkipResets', e.target.checked);
     const top = A.$('.scroll')?.scrollTop ?? 0;
