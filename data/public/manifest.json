@@ -1,6 +1,6 @@
 {
   "kind": "superapp-public-data-manifest",
-  "exportedAt": "2026-12-26T08:53:08.370Z",
+  "exportedAt": "2027-01-01T11:43:32.705Z",
   "sources": {
     "india-stocks": {
       "Monthly open and close, in today's share units": "Yahoo Finance",
@@ -60,6 +60,7 @@
     "india-stocks/2024.json",
     "india-stocks/2025.json",
     "india-stocks/2026.json",
+    "india-stocks/2027.json",
     "indices/2016.json",
     "indices/2017.json",
     "indices/2018.json",
@@ -71,6 +72,7 @@
     "indices/2024.json",
     "indices/2025.json",
     "indices/2026.json",
+    "indices/2027.json",
     "mutual-funds/2026.json",
     "us-stocks/2010.json",
     "us-stocks/2022.json",
